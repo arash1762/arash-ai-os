@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectServiceHealth, healthPulseTaskFor } from "../../src/background/service-health.js";
+import { collectServiceHealth, createServiceBindingFetch, healthPulseTaskFor } from "../../src/background/service-health.js";
 
 test("health pulse identity is deterministic within a 15-minute bucket", () => {
   const first = healthPulseTaskFor(1_800_000);
@@ -71,4 +71,24 @@ test("NOVA can be checked through a dedicated internal service binding", async (
   assert.equal(internalCalls, 1);
   assert.equal(result.nova.ok, true);
   assert.equal(result.phoenix.ok, true);
+});
+
+
+test("service binding adapter constructs a Request for the downstream Worker", async () => {
+  let received;
+  const fetcher = createServiceBindingFetch({
+    fetch: async (request) => {
+      received = request;
+      return new Response(JSON.stringify({ status: "running", product: "NOVA", database: true }), { status: 200 });
+    }
+  });
+  const response = await fetcher("https://nova-pilot-staging/health", { method: "GET", cache: "no-store" });
+  assert.equal(response.status, 200);
+  assert.ok(received instanceof Request);
+  assert.equal(new URL(received.url).pathname, "/health");
+  assert.equal(received.method, "GET");
+});
+
+test("service binding adapter fails closed when the binding is missing", () => {
+  assert.throws(() => createServiceBindingFetch(null), /SERVICE_BINDING_UNAVAILABLE/);
 });
