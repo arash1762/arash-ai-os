@@ -1,0 +1,43 @@
+name: Background task core tests
+
+on:
+  pull_request:
+    paths:
+      - "src/background/**"
+      - "test/background/**"
+      - "migrations/**"
+      - ".github/workflows/background-task-core.yml"
+  push:
+    branches:
+      - "feat/background-autonomy-task-core"
+    paths:
+      - "src/background/**"
+      - "test/background/**"
+      - "migrations/**"
+      - ".github/workflows/background-task-core.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  task-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run background task core tests
+        run: node --test test/background/*.test.js
+      - name: Validate migration SQL
+        run: |
+          python3 - <<'PY'
+          import sqlite3
+          from pathlib import Path
+          sql = Path("migrations/0001_background_tasks.sql").read_text()
+          db = sqlite3.connect(":memory:")
+          db.executescript(sql)
+          tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+          assert {"background_tasks", "background_task_audit"} <= tables
+          print("SQLite migration schema: OK")
+          PY
