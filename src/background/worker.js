@@ -262,10 +262,31 @@ async function runHeartbeatTask(db, task, tickId, now, novaService) {
 
 
 async function readJsonBody(request) {
-  const raw = await request.text();
-  if (raw.length > 4096) return { ok: false, error: "BODY_TOO_LARGE" };
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > 4096) return { ok: false, error: "BODY_TOO_LARGE" };
+  if (!request.body) return { ok: false, error: "INVALID_BODY" };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
   try {
-    const value = JSON.parse(raw);
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 4096) {
+        await reader.cancel();
+        return { ok: false, error: "BODY_TOO_LARGE" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
     if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "INVALID_BODY" };
     return { ok: true, value };
   } catch { return { ok: false, error: "INVALID_JSON" }; }
@@ -342,8 +363,13 @@ async function createApprovedTask(request, env) {
        WHERE approval_id = ? AND owner_id = ? AND tenant_scope = ?
          AND action_type = ? AND payload_digest = ? AND status = 'approved'
          AND consumed_at IS NULL AND expires_at > ?
+         AND NOT EXISTS (
+           SELECT 1 FROM background_tasks
+            WHERE owner_id = ? AND tenant_scope = ? AND capability_id = ? AND idempotency_key = ?
+         )
        RETURNING approval_id
-    `).bind(now, taskId, approvalId, principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, payloadDigest, now),
+    `).bind(now, taskId, approvalId, principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, payloadDigest, now,
+      principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, key),
     env.DB.prepare(`
       INSERT INTO background_tasks (
         task_id, owner_id, tenant_scope, task_label, capability_id,
