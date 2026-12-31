@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   authorizeBackgroundStep, calculateRetryAt, idempotencyDecision,
-  recoverExpiredLease, transitionTask, isTerminalTaskState
+  recoverExpiredLease, transitionTask, isTerminalTaskState, decideRuntimeRecovery
 } from "../../src/background/task-state.js";
 
 const baseTask = (overrides = {}) => ({
@@ -87,4 +87,34 @@ test("retry uses bounded exponential backoff and refuses ambiguous side effects"
   assert.equal(calculateRetryAt({ attemptCount: 2, maxAttempts: 4, now: 100, baseDelayMs: 100, jitter: 0, sideEffectDefinitelyNotStarted: true }), 300);
   assert.throws(() => calculateRetryAt({ attemptCount: 1, maxAttempts: 4, sideEffectDefinitelyNotStarted: false }), /AMBIGUOUS_SIDE_EFFECT_NO_RETRY/);
   assert.throws(() => calculateRetryAt({ attemptCount: 4, maxAttempts: 4, sideEffectDefinitelyNotStarted: true }), /RETRY_BUDGET_EXHAUSTED/);
+});
+
+
+test("runtime recovery requeues only an expired lease with proof no effect began", () => {
+  assert.deepEqual(
+    decideRuntimeRecovery({ state: "leased", leaseExpiresAt: 50, sideEffectStartedAt: null }, 100),
+    { action: "requeue", reason: "SIDE_EFFECT_PROVEN_NOT_STARTED" }
+  );
+  assert.deepEqual(
+    decideRuntimeRecovery({ state: "leased", leaseExpiresAt: 150, sideEffectStartedAt: null }, 100),
+    { action: "none", reason: "LEASE_NOT_EXPIRED" }
+  );
+});
+
+test("runtime recovery never replays running work after lease expiry", () => {
+  assert.deepEqual(
+    decideRuntimeRecovery({ state: "running", leaseExpiresAt: 50, sideEffectStartedAt: 10 }, 100),
+    { action: "indeterminate", reason: "SIDE_EFFECT_MAY_HAVE_STARTED" }
+  );
+});
+
+test("runtime recovery finalizes verifying work only with a durable output digest", () => {
+  assert.deepEqual(
+    decideRuntimeRecovery({ state: "verifying", outputDigest: "sha256:abc" }, 100),
+    { action: "complete", reason: "DURABLE_OUTPUT_VERIFIED" }
+  );
+  assert.deepEqual(
+    decideRuntimeRecovery({ state: "verifying", outputDigest: null }, 100),
+    { action: "none", reason: "NO_RECOVERABLE_STATE" }
+  );
 });
