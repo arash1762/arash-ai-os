@@ -97,7 +97,7 @@ Fresh read-only VPS evidence (2026-12-31):
 Audit required:
 - Verify VPS reachability, disk/RAM/CPU, container health, n8n workflows, and inbound exposure.
 - Verify Cloudflare Workers, Pages, D1 bindings, routes, backups, retention, and restore paths using read-only access first.
-- Cloudflare read-only inventory completed on 2026-12-31 after connector reauthorization. Five Workers and seven D1 databases were enumerated; binding map, schema/migration state, aggregate row counts, and disabled Worker logs/traces are recorded in `docs/CLOUDFLARE-READONLY-AUDIT-2026-12-31.md`. This is an inventory, not a full security or restore audit.
+- Cloudflare read-only inventory completed on 2026-12-31 after connector reauthorization. Two accounts were found: the older account from the supplied dashboard URL has 5 Workers and 7 D1 databases; the newly created `Arash AI` account is empty (0 Workers, 0 D1). Current staging-named Workers/D1 remain in the older account, not the separate staging account. Binding map, schema/migration state, aggregate counts, and disabled Worker logs/traces are recorded in `docs/CLOUDFLARE-READONLY-AUDIT-2026-12-31.md`. This is an inventory, not a full security or restore audit.
 - Verify Telegram webhook configuration and secrets presence without printing or exporting secret values.
 - Document backup ownership, frequency, encryption, retention, and tested restoration.
 - Do not create a new server, database, paid plan, or secret without approval.
