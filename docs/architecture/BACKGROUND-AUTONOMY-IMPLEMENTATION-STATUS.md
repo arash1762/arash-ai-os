@@ -22,3 +22,11 @@
 The current n8n installation has one active Telegram webhook bridge that checks NOVA health and returns a response. The other two workflows are inactive. No scheduled trigger was found in the workflow inventory. The Compose deployment runs only n8n, with a 0.75 CPU and 850 MB memory limit. This is not sufficient evidence for a durable background worker, and adding a second always-on process before measuring capacity would be unsafe.
 
 The next integration step is to review and test an atomic D1 claim/lease adapter against an explicitly approved staging database, then connect a harmless Tier 0 scheduled task. The live n8n deployment remains untouched until that test and review pass.
+
+## Cloudflare staging audit (read-only)
+
+- The existing `arash-ai-os-staging` Worker has a D1 binding named `DB` to `phoenix72-staging`, and its Cron schedule list is empty.
+- `phoenix72-staging` is a shared database containing Phoenix control-plane tables as well as NOVA workshop/customer and commerce tables. It is not an acceptable place for a new autonomous-job store because the Worker binding would expose a broad mixed-data surface.
+- The separate `arash-ai-memory` database also contains workshop/customer-related tables and is not suitable for a new job queue.
+- The newer `Arash AI` Cloudflare account currently exposes `nova-pilot-staging-db` and NOVA staging Workers; that database belongs to the NOVA staging environment and must not be repurposed for agent operational state.
+- Therefore, the next safe runtime slice needs a dedicated, isolated staging D1 database for ARASH AI operational jobs, plus a separate binding and Cron schedule on an approved staging Worker. No database or Worker setting was changed during this audit.
