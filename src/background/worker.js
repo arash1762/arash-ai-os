@@ -1,3 +1,5 @@
+import { collectServiceHealth, healthPulseTaskFor } from "./service-health.js";
+
 const WORKER_NAME = "arash-ai-background-staging";
 const ALLOWED_CAPABILITY = "system.heartbeat";
 const ALLOWED_OWNER = "arash-owner";
@@ -35,6 +37,24 @@ async function transition(db, taskId, fromState, toState, now, extraSql = "", ex
      RETURNING task_id
   `).bind(toState, now, ...extraValues, taskId, fromState).first();
   if (!result) throw new Error("TASK_STATE_RACE");
+}
+
+async function ensureScheduledHealthPulse(db, now) {
+  const scheduled = healthPulseTaskFor(now);
+  const inputDigest = "sha256:" + await sha256("arash-ai-health-pulse:v1:nova-api:phoenix-staging");
+  await db.prepare(`
+    INSERT OR IGNORE INTO background_tasks (
+      task_id, owner_id, tenant_scope, task_label, capability_id,
+      capability_allowlist_json, autonomy_tier, state, idempotency_key,
+      input_digest, attempt_count, max_attempts, next_run_at, expires_at,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, 'queued', ?, ?, 0, 3, ?, ?, ?, ?)
+  `).bind(
+    scheduled.taskId, ALLOWED_OWNER, ALLOWED_SCOPE,
+    "ARASH AI / NOVA / Phoenix read-only health pulse",
+    ALLOWED_CAPABILITY, JSON.stringify([ALLOWED_CAPABILITY]),
+    scheduled.idempotencyKey, inputDigest, now, scheduled.expiresAt, now, now
+  ).run();
 }
 
 async function runHeartbeatTask(db, task, tickId, now) {
@@ -89,8 +109,12 @@ async function runHeartbeatTask(db, task, tickId, now) {
     );
     await audit(db, task.task_id, "task_started", "leased", "running", now, { capability: ALLOWED_CAPABILITY });
 
-    // The only executable capability in this first staging runtime is a
-    // fixed, local, idempotent heartbeat record. No network or customer data.
+    // Fixed HTTPS GETs only. Responses are reduced to health booleans and timing;
+    // no credentials, customer records, or response bodies are retained.
+    const health = await collectServiceHealth();
+    await audit(db, task.task_id, "service_health_snapshot", "running", "running", Date.now(), health);
+
+    // The local heartbeat effect remains idempotent and immutable.
     await db.prepare(`
       INSERT OR IGNORE INTO background_task_effects (task_id, effect_name, executed_at)
       VALUES (?, ?, ?)
@@ -99,9 +123,13 @@ async function runHeartbeatTask(db, task, tickId, now) {
     await transition(
       db, task.task_id, "running", "verifying", now,
       ", output_digest = ?, lease_owner = NULL, lease_token_hash = NULL, lease_expires_at = NULL, heartbeat_at = ?",
-      ["sha256:" + await sha256("system.heartbeat:v1"), now]
+      ["sha256:" + await sha256(JSON.stringify(health)), now]
     );
-    await audit(db, task.task_id, "task_verified", "running", "verifying", now, { effect: ALLOWED_CAPABILITY });
+    await audit(db, task.task_id, "task_verified", "running", "verifying", now, {
+      effect: ALLOWED_CAPABILITY,
+      nova_ok: health.nova.ok,
+      phoenix_ok: health.phoenix.ok
+    });
 
     await transition(db, task.task_id, "verifying", "completed", now);
     await audit(db, task.task_id, "task_completed", "verifying", "completed", now, { effect: ALLOWED_CAPABILITY });
@@ -109,7 +137,7 @@ async function runHeartbeatTask(db, task, tickId, now) {
       .bind(task.task_id, tickId).run();
     return true;
   } catch (error) {
-    // Once a side effect may have started, do not replay automatically.
+    // Once a local effect may have started, do not replay automatically.
     await db.prepare(`
       UPDATE background_tasks
          SET state = 'indeterminate',
@@ -136,12 +164,26 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
-      const latest = await env.DB.prepare(`
-        SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
-          FROM background_runtime_ticks
-         ORDER BY started_at DESC LIMIT 1
-      `).first();
-      return json({ ok: true, service: WORKER_NAME, latestTick: latest ?? null });
+      const [latest, latestHealthRow] = await Promise.all([
+        env.DB.prepare(`
+          SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
+            FROM background_runtime_ticks
+           ORDER BY started_at DESC LIMIT 1
+        `).first(),
+        env.DB.prepare(`
+          SELECT metadata_json, created_at
+            FROM background_task_audit
+           WHERE event_type = 'service_health_snapshot'
+           ORDER BY created_at DESC LIMIT 1
+        `).first()
+      ]);
+      let latestHealth = null;
+      if (latestHealthRow) {
+        try {
+          latestHealth = { ...JSON.parse(latestHealthRow.metadata_json), recorded_at: latestHealthRow.created_at };
+        } catch { latestHealth = { ok: false, error_code: "INVALID_HEALTH_AUDIT" }; }
+      }
+      return json({ ok: true, service: WORKER_NAME, latestTick: latest ?? null, latestHealth });
     }
     return json({ error: "not_found" }, 404);
   },
@@ -158,6 +200,7 @@ export default {
     if (!inserted.meta || inserted.meta.changes === 0) return;
 
     try {
+      await ensureScheduledHealthPulse(env.DB, now);
       const candidate = await env.DB.prepare(`
         SELECT task_id, owner_id, tenant_scope, capability_id,
                capability_allowlist_json, autonomy_tier
