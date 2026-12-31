@@ -66,3 +66,11 @@ export async function collectServiceHealth({
   ]);
   return { nova, phoenix, checked_at: now() };
 }
+
+
+export function createServiceBindingFetch(service) {
+  if (!service || typeof service.fetch !== "function") {
+    throw new Error("SERVICE_BINDING_UNAVAILABLE");
+  }
+  return (url, options = {}) => service.fetch(new Request(url, options));
+}
