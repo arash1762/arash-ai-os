@@ -22,7 +22,7 @@ Method: Cloudflare API through the reauthorized connector; SELECT and metadata G
 | Account from the supplied dashboard link | 2026-11-22 | 5 | 7 | Contains current production and staging-named resources. |
 | `Arash AI` (separate staging account) | 2026-12-31 | 0 | 0 | Empty target account; no Worker or D1 has been provisioned there. |
 
-The `Arash AI` account being empty is consistent with the release note that the separate staging environment was not yet deployed. Do not treat the older account's `nova-qr-staging-db` as proof that the new staging account is ready.
+At the time of the initial read-only inventory the `Arash AI` account was empty. After the user's explicit deployment approval on 2026-12-31, the account was provisioned with D1 `nova-pilot-staging-db`, API Worker `nova-pilot-staging`, and UI Worker `nova-pilot-staging-ui`. The current state is recorded in `ops/staging/DEPLOYMENT-2026-12-31.md` in NOVA PR #53. Do not treat the older account's `nova-qr-staging-db` as the new staging environment.
 
 ## Deployed Worker → D1 binding map
 
@@ -114,6 +114,17 @@ The five enumerated Workers report logs disabled, traces disabled, and previews 
 5. Wire Phoenix approvals, permission policy, and the execution gateway together in a non-production branch; require exact action/payload/scope/expiry binding, atomic one-time consumption, and audit records.
 6. Propose logs/traces/previews settings only after cost and sensitive-data exposure are assessed.
 7. Perform a full isolated Worker + D1 backup/restore rehearsal. This audit did not test backup recovery.
+
+## Post-approval deployment update
+
+The separate `Arash AI` account is no longer empty. Following the owner's explicit approval, on 2026-12-31 the following resources were created and verified in that account:
+- D1 `nova-pilot-staging-db` (11 source-controlled migrations applied; 116 vehicle catalog rows).
+- API Worker `nova-pilot-staging`, bound to the new D1 and the staging-only owner/CORS settings.
+- UI Worker `nova-pilot-staging-ui`, serving the workshop/admin pages with API references rewritten to the staging API.
+
+Runtime checks returned API health HTTP 200 with database=true, successful workshop UI render, successful admin login, empty workshop list, and no observed CORS/API error. Browser session was logged out after the check. No real workshop/customer/service/invoice data was created. See the deployment record in NOVA PR #53 for source SHAs and further details.
+
+Production and the older Cloudflare account remain unchanged.
 
 ## NOVA staging deploy preflight artifact
 
