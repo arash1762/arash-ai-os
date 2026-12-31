@@ -55,3 +55,14 @@ test("task expiry is bounded to the configured lifetime", () => {
   assert.equal(validateTaskExpiry(0, 0), false);
   assert.equal(validateTaskExpiry(901_000, 0), false);
 });
+
+import worker from "../../src/background/worker.js";
+
+test("owner task detail route is matched and fails closed before database access", async () => {
+  const response = await worker.fetch(
+    new Request("https://worker.test/api/tasks/12345678-1234-1234-1234-123456789abc"),
+    {}
+  );
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "OWNER_AUTH_NOT_CONFIGURED" });
+});
