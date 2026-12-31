@@ -8,13 +8,13 @@
 - The seeded first heartbeat task completed. Subsequent Cron ticks were observed as completed in D1. The audit and effect ledgers are append-only and effect execution is idempotent.
 - The Worker has no AI, KV, NOVA, Phoenix, or customer-data D1 binding. No production resource or live business data was changed.
 
-## Proposed in this follow-up branch — not deployed yet
+## Follow-up health monitoring — deployed to isolated staging
 
-- Add a fixed read-only service-health pulse every 15 minutes under the existing Tier 0 heartbeat task.
+- The existing Tier 0 heartbeat task now creates a fixed read-only service-health pulse every 15 minutes.
 - Probe only the isolated NOVA pilot API readiness endpoint through a dedicated internal service binding and Phoenix 72 staging Worker liveness endpoint through HTTPS GET, using a five-second timeout and no credentials.
 - Retain only aggregate booleans, HTTP status codes, and elapsed milliseconds in append-only audit metadata. Do not retain response bodies, customer data, or secrets.
 - Extend the existing read-only `GET /health` response to include the latest aggregate health snapshot.
-- Add unit tests for deterministic schedule/idempotency, healthy and unhealthy responses, network failures, and response-data redaction.
+- CI tests cover deterministic scheduling, healthy and unhealthy responses, network failures, response-data redaction, and conservative restart recovery.
 - No D1 schema migration is required for this slice. No task submission API or write-capable operation is introduced.
 
 ## Explicitly not implemented or enabled
