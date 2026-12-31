@@ -32,3 +32,19 @@ The next integration step is to review and test an atomic D1 claim/lease adapter
 - Therefore, the next safe runtime slice needs a dedicated, isolated staging D1 database for ARASH AI operational jobs, plus a separate binding and Cron schedule on an approved staging Worker. No database or Worker setting was changed during this audit.
 
 - The Cloudflare Workers Builds preview for this PR failed before deployment with `Preview ai binding is defined more than once`. The build used `npx wrangler preview`; deployment state was `Not deployed`. This is a Preview/build-configuration blocker, not a successful runtime test, and no Worker version was deployed.
+
+## Isolated staging runtime — created with owner approval
+
+- Created D1 database `arash-ai-autonomy-staging` in the Arash AI Cloudflare account, EU jurisdiction / EEUR primary, read replication disabled. Database ID is managed in the Cloudflare account; it is not embedded in source documentation.
+- Applied the task, append-only audit, runtime tick, and idempotent effect schema to that new database only.
+- Uploaded a separate Worker `arash-ai-background-staging` with exactly one D1 binding named `DB` to the new database. It has no AI, KV, NOVA, Phoenix, or external-service bindings.
+- Configured a five-minute Cron trigger. The Worker exposes only a read-only `GET /health` endpoint; all other HTTP requests return 404.
+- The only executable capability is the fixed Tier 0 `system.heartbeat` task for the ARASH AI project scope. It cannot run arbitrary code, invoke a model, access customer records, send messages, or perform writes outside the staging task/audit/tick tables.
+- Seeded one test task, `task-heartbeat-001`, with a bounded expiry and three-attempt maximum. The first scheduled run is pending verification by reading the tick, task, effect, and audit records after Cron fires.
+- No existing Worker, NOVA database, Phoenix database, production resource, secret, billing plan, or n8n workflow was modified. No paid plan was enabled.
+
+## Remaining verification
+
+- Confirm the scheduled invocation writes a completed runtime tick.
+- Confirm the seeded heartbeat task reaches `completed` exactly once and has the expected append-only audit trail.
+- Add a dedicated runtime test harness for simulated lease expiry, overlapping ticks, and interrupted execution before enabling any capability beyond this fixed Tier 0 heartbeat.
