@@ -115,6 +115,16 @@ The five enumerated Workers report logs disabled, traces disabled, and previews 
 6. Propose logs/traces/previews settings only after cost and sensitive-data exposure are assessed.
 7. Perform a full isolated Worker + D1 backup/restore rehearsal. This audit did not test backup recovery.
 
+## NOVA staging deploy preflight artifact
+
+The current `arash1762/nova-platform` branch `ops/pilot-staging` is one commit ahead of the previously specified base SHA `1cbd47e22931b207b6478502ef085700a31d6f75`; the only added file in that comparison is `ops/staging/tools/package-lock.json`. The lockfile was fetched and structurally checked:
+- lockfile version 3;
+- exact root dependency and locked Wrangler version `4.177.0`;
+- 101 package entries;
+- every package entry has an integrity value and an HTTPS `registry.npmjs.org` resolved URL.
+
+This satisfies the deployment script's static lockfile checks. It does **not** prove that `npm ci`, Wrangler dry-run, token authorization, or deployment succeeds. Those steps were not executed. The separate `Arash AI` account remains empty; do not treat the existence of the lockfile as a completed staging deployment.
+
 ## Explicit non-actions
 
 - No D1 writes, DDL, migrations, deletes, or data exports.
