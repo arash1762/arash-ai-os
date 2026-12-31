@@ -40,6 +40,8 @@ async function probe(url, validate, fetchImpl, now, timeoutMs) {
 
 export async function collectServiceHealth({
   fetchImpl = fetch,
+  novaFetchImpl = fetchImpl,
+  phoenixFetchImpl = fetchImpl,
   now = Date.now,
   timeoutMs = 5000
 } = {}) {
@@ -52,7 +54,7 @@ export async function collectServiceHealth({
         ok: body?.status === "running" && body?.product === "NOVA" && databaseOk,
         fields: { database_ok: databaseOk }
       };
-    }, fetchImpl, now, timeoutMs),
+    }, novaFetchImpl, now, timeoutMs),
     probe(PHOENIX_HEALTH_URL, async (response) => {
       let body = "";
       try { body = await response.text(); } catch { /* unreadable response is unhealthy */ }
@@ -60,7 +62,7 @@ export async function collectServiceHealth({
         ok: body.includes("Phoenix 72 is running"),
         fields: {}
       };
-    }, fetchImpl, now, timeoutMs)
+    }, phoenixFetchImpl, now, timeoutMs)
   ]);
   return { nova, phoenix, checked_at: now() };
 }
