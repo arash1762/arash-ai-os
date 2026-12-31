@@ -96,10 +96,11 @@ export default {
         if (url.pathname === "/api/automation/jobs" && request.method === "POST") {
           const body = await readJson(request);
           const project = ["arash-ai", "nova", "phoenix72"].includes(body.project) ? body.project : "arash-ai";
-          if (body.job_type !== "system_health_check") return json({ error: "Unsupported job type" }, 400);
+          const allowedJobTypes = new Set(["system_health_check", "queue_health_check"]);
+          if (!allowedJobTypes.has(body.job_type)) return json({ error: "Unsupported job type" }, 400);
           const id = crypto.randomUUID();
           const now = Math.floor(Date.now() / 1000);
-          await env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, requireOwnerId(env), project, "system_health_check", "{}", now, "manual:" + id).run();
+          await env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, requireOwnerId(env), project, body.job_type, "{}", now, "manual:" + id).run();
           return json({ ok: true, job_id: id, status: "queued" }, 202);
         }
 
@@ -185,16 +186,27 @@ async function runBackgroundEngine(env, controller) {
       claimedCount++;
       await env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "claimed", "Scheduled worker claimed the job").run();
       try {
-        if (job.job_type !== "system_health_check") throw new Error("Unsupported job type");
-        const [probe, tableRows] = await Promise.all([
-          env.DB.prepare("SELECT 1 AS ok").first(),
-          env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('memories','conversations','tasks','notes','transactions','tool_registry','tool_runs','ceo_approvals','ceo_permissions') ORDER BY name").all()
-        ]);
-        const required = ["memories","conversations","tasks","notes","transactions","tool_registry","tool_runs","ceo_approvals","ceo_permissions"];
-        const found = new Set((tableRows.results || []).map(row => row.name));
-        const missing = required.filter(table => !found.has(table));
-        const result = { ok: probe?.ok === 1 && missing.length === 0, checked_at: new Date().toISOString(), worker: workerName, runtime: { d1: probe?.ok === 1, ai: Boolean(env.AI), telegram: Boolean(env.BOT_TOKEN), dashboard: Boolean(env.PHOENIX_DASHBOARD_PASSWORD && env.PHOENIX_SESSION_SECRET) }, tables_found: Array.from(found), missing_tables: missing, cron: controller?.cron || "" };
-        if (!result.ok) throw new Error("Health check failed; missing tables: " + missing.join(", "));
+        let result;
+        if (job.job_type === "system_health_check") {
+          const [probe, tableRows] = await Promise.all([
+            env.DB.prepare("SELECT 1 AS ok").first(),
+            env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('memories','conversations','tasks','notes','transactions','tool_registry','tool_runs','ceo_approvals','ceo_permissions') ORDER BY name").all()
+          ]);
+          const required = ["memories","conversations","tasks","notes","transactions","tool_registry","tool_runs","ceo_approvals","ceo_permissions"];
+          const found = new Set((tableRows.results || []).map(row => row.name));
+          const missing = required.filter(table => !found.has(table));
+          result = { ok: probe?.ok === 1 && missing.length === 0, checked_at: new Date().toISOString(), worker: workerName, runtime: { d1: probe?.ok === 1, ai: Boolean(env.AI), telegram: Boolean(env.BOT_TOKEN), dashboard: Boolean(env.PHOENIX_DASHBOARD_PASSWORD && env.PHOENIX_SESSION_SECRET) }, tables_found: Array.from(found), missing_tables: missing, cron: controller?.cron || "" };
+          if (!result.ok) throw new Error("Health check failed; missing tables: " + missing.join(", "));
+        } else if (job.job_type === "queue_health_check") {
+          const [statusRows, expired, ready] = await Promise.all([
+            env.DB.prepare("SELECT status,COUNT(*) AS count FROM agent_jobs WHERE owner_id=? GROUP BY status ORDER BY status").bind(ownerId).all(),
+            env.DB.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE owner_id=? AND status='running' AND lease_until IS NOT NULL AND lease_until < ?").bind(ownerId, now).first(),
+            env.DB.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE owner_id=? AND status IN ('queued','retry') AND available_at <= ?").bind(ownerId, now).first()
+          ]);
+          result = { ok: true, checked_at: new Date().toISOString(), worker: workerName, queue: { counts_by_status: statusRows.results || [], expired_leases: Number(expired?.count || 0), ready_jobs: Number(ready?.count || 0) }, data_scope: "aggregate-only" };
+        } else {
+          throw new Error("Unsupported job type");
+        }
         await env.DB.prepare("UPDATE agent_jobs SET status='succeeded',lease_until=NULL,result_json=?,last_error='',completed_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?").bind(JSON.stringify(result), new Date().toISOString(), job.id, ownerId).run();
         await env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "succeeded", "Staging system health check passed").run();
         succeededCount++;
