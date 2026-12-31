@@ -452,7 +452,7 @@ export default {
     if (url.pathname === "/api/approvals" && request.method === "POST") return createTaskApproval(request, env);
     if (url.pathname === "/api/tasks" && request.method === "POST") return createApprovedTask(request, env);
     if (url.pathname === "/api/tasks" && request.method === "GET") return listOwnerTasks(request, env);
-    const taskMatch = /^\\/api\\/tasks\\/([0-9a-f-]{36})$/i.exec(url.pathname);
+    const taskMatch = /^\/api\/tasks\/([0-9a-f-]{36})$/i.exec(url.pathname);
     if (taskMatch && request.method === "GET") return getOwnerTask(request, env, taskMatch[1]);
     if (url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
     if (request.method === "GET" && url.pathname === "/health") {
