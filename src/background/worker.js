@@ -1,0 +1,194 @@
+const WORKER_NAME = "arash-ai-background-staging";
+const ALLOWED_CAPABILITY = "system.heartbeat";
+const ALLOWED_OWNER = "arash-owner";
+const ALLOWED_SCOPE = "project:arash-ai";
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" }
+  });
+}
+
+async function sha256(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function audit(db, taskId, eventType, fromState, toState, now, metadata = {}) {
+  await db.prepare(`
+    INSERT INTO background_task_audit
+      (event_id, task_id, event_type, actor_id, from_state, to_state, metadata_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).bind(
+    crypto.randomUUID(), taskId, eventType, WORKER_NAME, fromState, toState,
+    JSON.stringify(metadata), now
+  ).run();
+}
+
+async function transition(db, taskId, fromState, toState, now, extraSql = "", extraValues = []) {
+  const result = await db.prepare(`
+    UPDATE background_tasks
+       SET state = ?, state_version = state_version + 1, updated_at = ?
+       ${extraSql}
+     WHERE task_id = ? AND state = ?
+     RETURNING task_id
+  `).bind(toState, now, ...extraValues, taskId, fromState).first();
+  if (!result) throw new Error("TASK_STATE_RACE");
+}
+
+async function runHeartbeatTask(db, task, tickId, now) {
+  const allowed = JSON.parse(task.capability_allowlist_json);
+  if (
+    task.owner_id !== ALLOWED_OWNER ||
+    task.tenant_scope !== ALLOWED_SCOPE ||
+    task.capability_id !== ALLOWED_CAPABILITY ||
+    !Array.isArray(allowed) ||
+    allowed.length !== 1 ||
+    allowed[0] !== ALLOWED_CAPABILITY ||
+    task.autonomy_tier !== 0
+  ) {
+    throw new Error("BACKGROUND_POLICY_DENIED");
+  }
+
+  const leaseToken = crypto.randomUUID();
+  const leaseTokenHash = await sha256(leaseToken);
+  const leased = await db.prepare(`
+    UPDATE background_tasks
+       SET state = 'leased',
+           state_version = state_version + 1,
+           attempt_count = attempt_count + 1,
+           lease_owner = ?,
+           lease_token_hash = ?,
+           lease_expires_at = ?,
+           heartbeat_at = ?,
+           updated_at = ?
+     WHERE task_id = ?
+       AND state = 'queued'
+       AND capability_id = ?
+       AND owner_id = ?
+       AND tenant_scope = ?
+       AND autonomy_tier = 0
+       AND attempt_count < max_attempts
+       AND next_run_at <= ?
+       AND expires_at > ?
+     RETURNING task_id
+  `).bind(
+    WORKER_NAME, leaseTokenHash, now + 60_000, now, now,
+    task.task_id, ALLOWED_CAPABILITY, ALLOWED_OWNER, ALLOWED_SCOPE, now, now
+  ).first();
+
+  if (!leased) return false;
+  await audit(db, task.task_id, "task_leased", "queued", "leased", now, { worker: WORKER_NAME, tickId });
+
+  try {
+    await transition(
+      db, task.task_id, "leased", "running", now,
+      ", heartbeat_at = ?, side_effect_started_at = ?",
+      [now, now]
+    );
+    await audit(db, task.task_id, "task_started", "leased", "running", now, { capability: ALLOWED_CAPABILITY });
+
+    // The only executable capability in this first staging runtime is a
+    // fixed, local, idempotent heartbeat record. No network or customer data.
+    await db.prepare(`
+      INSERT OR IGNORE INTO background_task_effects (task_id, effect_name, executed_at)
+      VALUES (?, ?, ?)
+    `).bind(task.task_id, ALLOWED_CAPABILITY, now).run();
+
+    await transition(
+      db, task.task_id, "running", "verifying", now,
+      ", output_digest = ?, lease_owner = NULL, lease_token_hash = NULL, lease_expires_at = NULL, heartbeat_at = ?",
+      ["sha256:" + await sha256("system.heartbeat:v1"), now]
+    );
+    await audit(db, task.task_id, "task_verified", "running", "verifying", now, { effect: ALLOWED_CAPABILITY });
+
+    await transition(db, task.task_id, "verifying", "completed", now);
+    await audit(db, task.task_id, "task_completed", "verifying", "completed", now, { effect: ALLOWED_CAPABILITY });
+    await db.prepare("UPDATE background_runtime_ticks SET claimed_task_id = ? WHERE tick_id = ?")
+      .bind(task.task_id, tickId).run();
+    return true;
+  } catch (error) {
+    // Once a side effect may have started, do not replay automatically.
+    await db.prepare(`
+      UPDATE background_tasks
+         SET state = 'indeterminate',
+             state_version = state_version + 1,
+             lease_owner = NULL,
+             lease_token_hash = NULL,
+             lease_expires_at = NULL,
+             heartbeat_at = NULL,
+             last_error_code = ?,
+             updated_at = ?
+       WHERE task_id = ? AND state IN ('leased','running','verifying')
+    `).bind(
+      error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN",
+      Date.now(), task.task_id
+    ).run();
+    await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", Date.now(), {
+      code: error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN"
+    });
+    throw error;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/health") {
+      const latest = await env.DB.prepare(`
+        SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
+          FROM background_runtime_ticks
+         ORDER BY started_at DESC LIMIT 1
+      `).first();
+      return json({ ok: true, service: WORKER_NAME, latestTick: latest ?? null });
+    }
+    return json({ error: "not_found" }, 404);
+  },
+
+  async scheduled(controller, env) {
+    const now = Date.now();
+    const tickId = `${controller.scheduledTime}:${controller.cron}`;
+    const inserted = await env.DB.prepare(`
+      INSERT OR IGNORE INTO background_runtime_ticks
+        (tick_id, worker_name, cron_expression, scheduled_at, started_at, status)
+      VALUES (?, ?, ?, ?, ?, 'started')
+    `).bind(tickId, WORKER_NAME, controller.cron, controller.scheduledTime, now).run();
+
+    if (!inserted.meta || inserted.meta.changes === 0) return;
+
+    try {
+      const candidate = await env.DB.prepare(`
+        SELECT task_id, owner_id, tenant_scope, capability_id,
+               capability_allowlist_json, autonomy_tier
+          FROM background_tasks
+         WHERE state = 'queued'
+           AND capability_id = ?
+           AND owner_id = ?
+           AND tenant_scope = ?
+           AND autonomy_tier = 0
+           AND attempt_count < max_attempts
+           AND next_run_at <= ?
+           AND expires_at > ?
+         ORDER BY next_run_at, created_at
+         LIMIT 1
+      `).bind(ALLOWED_CAPABILITY, ALLOWED_OWNER, ALLOWED_SCOPE, now, now).first();
+
+      let claimed = false;
+      if (candidate) claimed = await runHeartbeatTask(env.DB, candidate, tickId, now);
+
+      await env.DB.prepare(`
+        UPDATE background_runtime_ticks
+           SET status = 'completed', finished_at = ?, claimed_task_id = COALESCE(claimed_task_id, ?)
+         WHERE tick_id = ?
+      `).bind(Date.now(), claimed ? candidate.task_id : null, tickId).run();
+    } catch (error) {
+      await env.DB.prepare(`
+        UPDATE background_runtime_ticks
+           SET status = 'failed', finished_at = ?, error_code = ?
+         WHERE tick_id = ?
+      `).bind(Date.now(), "SCHEDULED_EXECUTION_FAILED", tickId).run();
+      throw error;
+    }
+  }
+};
