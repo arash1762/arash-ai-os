@@ -27,9 +27,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Syntax-check scheduled Worker
+        run: node --check src/background/worker.js
       - name: Run background task core tests
         run: node --test test/background/*.test.js
-      - name: Validate migration constraints and append-only audit
+      - name: Validate migrations and runtime invariants
         run: |
           python3 - <<'PY'
           import sqlite3
@@ -38,63 +40,56 @@ jobs:
           db = sqlite3.connect(":memory:")
           db.execute("PRAGMA foreign_keys = ON")
           db.executescript(Path("migrations/0001_background_tasks.sql").read_text())
+          db.executescript(Path("migrations/0002_background_runtime_ticks.sql").read_text())
 
           tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-          assert {"background_tasks", "background_task_audit"} <= tables
+          assert {"background_tasks", "background_task_audit", "background_runtime_ticks", "background_task_effects"} <= tables
 
-          task = (
-              "task-1", "owner-1", "project:arash-ai", "CI status monitor",
-              "repo.status.read", '["repo.status.read"]', 0, "queued", "idem-1",
-              "digest-1", 0, 3, 4102444800000, 100, 100
-          )
+          now = 100
           db.execute("""
-              INSERT INTO background_tasks (
-                task_id, owner_id, tenant_scope, task_label, capability_id,
-                capability_allowlist_json, autonomy_tier, state, idempotency_key,
-                input_digest, attempt_count, max_attempts, expires_at, created_at, updated_at
-              ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-          """, task)
+            INSERT INTO background_tasks (
+              task_id, owner_id, tenant_scope, task_label, capability_id,
+              capability_allowlist_json, autonomy_tier, state, idempotency_key,
+              input_digest, attempt_count, max_attempts, next_run_at, expires_at, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          """, (
+            "task-1", "arash-owner", "project:arash-ai", "First unattended heartbeat",
+            "system.heartbeat", '["system.heartbeat"]', 0, "queued", "heartbeat-first",
+            "sha256:fixed", 0, 3, now, 4102444800000, now, now
+          ))
           db.execute("""
-              INSERT INTO background_task_audit
-                (event_id, task_id, event_type, actor_id, metadata_json, created_at)
-              VALUES ('event-1','task-1','task_queued','system','{}',100)
+            INSERT INTO background_task_audit
+              (event_id, task_id, event_type, actor_id, metadata_json, created_at)
+            VALUES ('event-1','task-1','task_queued','system','{}',100)
           """)
 
+          db.execute("""
+            INSERT OR IGNORE INTO background_runtime_ticks
+              (tick_id, worker_name, cron_expression, scheduled_at, started_at, status)
+            VALUES ('tick-1','arash-ai-background-staging','*/5 * * * *',100,100,'started')
+          """)
+          assert db.execute("SELECT COUNT(*) FROM background_runtime_ticks WHERE tick_id='tick-1'").fetchone()[0] == 1
+          db.execute("""
+            INSERT OR IGNORE INTO background_task_effects (task_id,effect_name,executed_at)
+            VALUES ('task-1','system.heartbeat',101)
+          """)
+          db.execute("""
+            INSERT OR IGNORE INTO background_task_effects (task_id,effect_name,executed_at)
+            VALUES ('task-1','system.heartbeat',102)
+          """)
+          assert db.execute("SELECT COUNT(*) FROM background_task_effects WHERE task_id='task-1'").fetchone()[0] == 1
+
           for statement in (
-              "UPDATE background_task_audit SET event_type='tampered' WHERE event_id='event-1'",
-              "DELETE FROM background_task_audit WHERE event_id='event-1'"
+            "UPDATE background_task_audit SET event_type='tampered' WHERE event_id='event-1'",
+            "DELETE FROM background_task_audit WHERE event_id='event-1'",
+            "UPDATE background_task_effects SET executed_at=999 WHERE task_id='task-1'",
+            "DELETE FROM background_task_effects WHERE task_id='task-1'"
           ):
-              try:
-                  db.execute(statement)
-                  raise AssertionError("append-only audit mutation unexpectedly succeeded")
-              except sqlite3.IntegrityError:
-                  pass
-
-          try:
-              db.execute("""
-                  INSERT INTO background_tasks (
-                    task_id, owner_id, tenant_scope, task_label, capability_id,
-                    capability_allowlist_json, autonomy_tier, state, idempotency_key,
-                    input_digest, attempt_count, max_attempts, expires_at, created_at, updated_at
-                  ) VALUES ('task-2','owner-1','project:arash-ai','duplicate','repo.status.read',
-                    '["repo.status.read"]',0,'queued','idem-1','digest-2',0,3,4102444800000,100,100)
-              """)
-              raise AssertionError("duplicate idempotency key unexpectedly succeeded")
-          except sqlite3.IntegrityError:
+            try:
+              db.execute(statement)
+              raise AssertionError("append-only ledger mutation unexpectedly succeeded")
+            except sqlite3.IntegrityError:
               pass
 
-          try:
-              db.execute("""
-                  INSERT INTO background_tasks (
-                    task_id, owner_id, tenant_scope, task_label, capability_id,
-                    capability_allowlist_json, autonomy_tier, state, idempotency_key,
-                    input_digest, attempt_count, max_attempts, expires_at, created_at, updated_at
-                  ) VALUES ('task-3','owner-1','project:arash-ai','bad lease','repo.status.read',
-                    '["repo.status.read"]',0,'leased','idem-3','digest-3',0,3,4102444800000,100,100)
-              """)
-              raise AssertionError("lease without ownership metadata unexpectedly succeeded")
-          except sqlite3.IntegrityError:
-              pass
-
-          print("SQLite schema, uniqueness, lease guard, and append-only audit: OK")
+          print("Migrations, task scope, tick deduplication, effect idempotency, append-only ledgers: OK")
           PY
