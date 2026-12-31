@@ -1,0 +1,107 @@
+# Cloudflare Read-Only Infrastructure Audit
+
+Audit date: 2026-12-31  
+Scope: Cloudflare account resource inventory, D1 schemas/migration markers, aggregate data-presence checks, and deployed Worker bindings.  
+Method: Cloudflare API through the reauthorized connector; SELECT and metadata GET requests only. No writes, migrations, secret reads, deployments, or configuration changes were performed.
+
+## Executive summary
+
+- Connector access is now functional: account identity resolved, D1 database listing succeeded, and direct read-only SQL succeeded.
+- The account contains 5 Workers and 7 D1 databases.
+- The deployed binding map is not ambiguous once read from Cloudflare: production NOVA API uses `nova-platform-db`; staging NOVA API uses `nova-qr-staging-db`; the NOVA PR test Worker uses `nova-pr12-test`; production ARASH AI OS uses `arash-ai-memory`; staging ARASH AI OS uses `phoenix72-staging`.
+- Two D1 databases appear unbound and empty: `nova-pilot-staging-db` (only Cloudflare's internal table) and `nova-platform-staging` (schema exists but sampled business tables have zero rows).
+- Worker logs, traces, and previews are disabled on all five enumerated Workers. This reduces operational diagnosis and release verification capability.
+- The Phoenix staging database contains permission and tool registry records, but zero recorded tool runs and zero approval rows. Registry/permission metadata is not evidence that real tool execution is wired.
+- This audit is an inventory and consistency check, not a full security assessment, live-traffic test, or restore rehearsal.
+
+## Deployed Worker → D1 binding map
+
+| Worker | Bound D1 | Deployment last modified / created | Notes |
+|---|---|---|---|
+| `nova-platform-api` | `nova-platform-db` | 2026-12-15 | Production NOVA API; scheduled handler present. |
+| `nova-platform-api-staging` | `nova-qr-staging-db` | 2026-12-27 | Staging API; this is not bound to `nova-pilot-staging-db`. |
+| `nova-pr12-test` | `nova-pr12-test` | 2026-12-20 | Isolated test Worker and D1. |
+| `arash-ai-os` | `arash-ai-memory` | 2026-12-18 | Production ARASH AI OS Worker; AI bindings also present. |
+| `arash-ai-os-staging` | `phoenix72-staging` | 2026-12-10 | Staging ARASH AI OS/Phoenix Worker; AI binding present. |
+
+All five were exposed through their `workers.dev` hostnames. The account inventory did not show a separately named `phoenix72` Worker; Phoenix staging is served through `arash-ai-os-staging` in the observed deployment map.
+
+## D1 inventory and schema state
+
+| D1 database | User tables (excluding Cloudflare internal table) | Observed state |
+|---|---:|---|
+| `nova-platform-db` | 21 | NOVA production data present; migration markers 0001–0008. |
+| `nova-qr-staging-db` | 22 | NOVA staging data present; migration markers 0001–0009, 0011, 0012. |
+| `nova-pr12-test` | 21 | Test data present; migration table exists but contains no rows. |
+| `nova-platform-staging` | 22 | Schema exists; sampled workshops, services, permissions, approvals, and vehicle catalog counts are zero; migration table has no rows. |
+| `nova-pilot-staging-db` | 0 | Only Cloudflare's internal `_cf_KV` table exists; no application schema. |
+| `phoenix72-staging` | 48 | Phoenix commerce, memory, approval, permission, and tool-registry tables present; commerce migrations 0001–0004. |
+| `arash-ai-memory` | 25 | Memory and owner-control tables coexist with NOVA/workshop operational tables; no dedicated migration marker table was found. |
+
+Table counts above exclude Cloudflare's internal `_cf_KV` table.
+
+### Aggregate row-presence checks
+
+Only aggregate counts were queried; no customer names, phone numbers, passwords, hashes, session tokens, message bodies, or individual business records were read.
+
+- `nova-platform-db`: 3 workshops, 8 service records, 5 workshop customers, 4 invoices, 0 vehicle-catalog rows.
+- `nova-qr-staging-db`: 1 workshop, 1 service record, 0 workshop customers, 0 invoices, 1 vehicle-catalog row.
+- `nova-pr12-test`: 18 workshops, 29 service records, 7 workshop customers, 3 invoices, 0 vehicle-catalog rows. Confirm whether these are synthetic fixtures before using this database for further testing or sharing.
+- `nova-platform-staging`: 0 workshops, 0 service records, 0 permissions, 0 approvals, 0 vehicle-catalog rows.
+- `phoenix72-staging`: 24 permission records (11 allowed, 13 denied; 15 marked approval-required), 5 enabled tool registry entries, 0 tool runs, 0 approval rows.
+- `arash-ai-memory`: 97 conversation rows, 7 memory rows, and 1 service record. Counts are aggregate only.
+
+## Findings and risk assessment
+
+### F-01 — Staging database naming/binding mismatch (high operational risk)
+
+The database named `nova-pilot-staging-db` is empty and is not the D1 binding of the deployed staging API. The actual staging API Worker binds to `nova-qr-staging-db`. A separate `nova-platform-staging` database has application tables but no sampled data and is not bound to any of the five enumerated Workers.
+
+**Action:** Treat `nova-qr-staging-db` as the currently deployed NOVA staging database until repository configuration and release ownership prove otherwise. Do not initialize, migrate, or delete the other two databases as cleanup without owner approval and a reference audit.
+
+### F-02 — Migration history differs between production and staging (high release risk)
+
+Production NOVA records migrations 0001–0008. The active staging database records 0001–0009 and 0011–0012; 0010 is absent from the database's migration ledger. The test database has a migration ledger table but no recorded rows. The unbound `nova-platform-staging` database also has an empty migration ledger.
+
+**Action:** Compare the migration files and deployment history in `arash1762/nova-platform` before any further staging deployment. Determine whether 0010 was intentionally skipped/squashed/renamed or is a missing migration, and why the test/staging schemas were created without complete ledger history. No migration was run during this audit.
+
+### F-03 — Personal-memory database contains workshop-operational schema/data (high privacy boundary risk)
+
+`arash-ai-memory`, bound to the production ARASH AI OS Worker, includes NOVA/workshop tables and has one service-record row. This creates a data-domain coupling that conflicts with the intended separation of personal memory from identifiable workshop/customer data.
+
+**Action:** Trace the code paths and access controls before deciding whether this is legacy schema duplication, a deliberate shared operational database, or an accidental data copy. Do not copy or migrate records until ownership, retention, tenant scope, and rollback are established.
+
+### F-04 — Phoenix approval metadata is not a functioning executor (high control-plane risk)
+
+`phoenix72-staging` contains 24 capability permission rows and five enabled tool registry rows, but zero tool-run rows and zero approval rows. The current schema supports recording approvals and tool runs; these counts do not prove that the runtime enforces approval, one-time execution, action/payload binding, or replay protection.
+
+**Action:** Keep execution fail-closed. Complete the separate execution-gateway integration and tests before enabling any external tool execution. The gateway prototype remains separate from the deployed Worker until explicitly integrated and reviewed.
+
+### F-05 — Worker observability and preview controls disabled (medium operational/security risk)
+
+The five enumerated Workers report logs disabled, traces disabled, and previews disabled.
+
+**Action:** Assess a minimal-cost observability policy and isolated preview strategy. Any setting change requires separate approval; this audit did not change Worker settings.
+
+### F-06 — Test database contains multiple workshop/service rows (medium data-governance risk)
+
+`nova-pr12-test` has 18 workshop rows and 29 service records, but no migration ledger entries. Aggregate counts cannot establish whether the records are synthetic or contain copied real-world data.
+
+**Action:** Verify provenance and sanitize or replace with deterministic synthetic fixtures before broader test sharing. Do not inspect or export identifiable rows as part of routine CI.
+
+## Recommended next actions (ordered)
+
+1. Read the current `nova-platform` repository's Wrangler configuration and migration files; map each deployed Worker binding to its intended environment.
+2. Resolve migration ledger gaps and schema drift in an isolated branch/test D1 only; do not touch production.
+3. Review code-level tenant isolation and query scoping for every NOVA workshop/customer/service/invoice/inventory endpoint.
+4. Trace why `arash-ai-memory` contains NOVA operational tables and service data; establish the intended data-domain boundary.
+5. Wire Phoenix approvals, permission policy, and the execution gateway together in a non-production branch; require exact action/payload/scope/expiry binding, atomic one-time consumption, and audit records.
+6. Propose logs/traces/previews settings only after cost and sensitive-data exposure are assessed.
+7. Perform a full isolated Worker + D1 backup/restore rehearsal. This audit did not test backup recovery.
+
+## Explicit non-actions
+
+- No D1 writes, DDL, migrations, deletes, or data exports.
+- No Worker deployment, settings changes, secret reads, or route/binding edits.
+- No production changes.
+- No customer-level data was queried or included in this report.
