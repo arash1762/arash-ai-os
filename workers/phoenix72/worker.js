@@ -97,9 +97,16 @@ export default {
           const body = await readJson(request);
           const project = ["arash-ai", "nova", "phoenix72"].includes(body.project) ? body.project : "arash-ai";
           if (!["system_health_check", "queue_health_check"].includes(body.job_type)) return json({ error: "Unsupported job type" }, 400);
+          const ownerId = requireOwnerId(env);
+          const payload = { approval_id: cleanText(body.approval_id, 100) };
+          const authorization = await authorizeBackgroundJob(env, ownerId, project, body.job_type, payload);
+          if (!authorization.ok) return json({ error: "Job permission denied", reason: authorization.reason }, 403);
           const id = crypto.randomUUID();
           const now = Math.floor(Date.now() / 1000);
-          await env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, requireOwnerId(env), project, body.job_type, "{}", now, "manual:" + id).run();
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, ownerId, project, body.job_type, JSON.stringify(payload), now, "manual:" + id),
+            env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), id, "queued", "Authenticated API request passed permission checks")
+          ]);
           return json({ ok: true, job_id: id, status: "queued" }, 202);
         }
 
@@ -168,6 +175,34 @@ export default {
   }
 };
 
+async function authorizeBackgroundJob(env, ownerId, project, jobType, payload = {}) {
+  const capabilityByJobType = {
+    system_health_check: "read_project_data",
+    queue_health_check: "read_project_data"
+  };
+  const capability = capabilityByJobType[jobType];
+  if (!capability) return { ok: false, reason: "job_type_not_authorized" };
+
+  const permission = await env.DB.prepare(
+    "SELECT allowed, requires_approval FROM ceo_permissions WHERE owner_id = ? AND project = ? AND capability = ?"
+  ).bind(ownerId, project, capability).first();
+
+  if (!permission || Number(permission.allowed) !== 1) {
+    return { ok: false, reason: "capability_not_allowed" };
+  }
+
+  if (Number(permission.requires_approval) === 1) {
+    const approvalId = cleanText(payload?.approval_id, 100);
+    if (!approvalId) return { ok: false, reason: "approval_required" };
+    const approval = await env.DB.prepare(
+      "SELECT id FROM ceo_approvals WHERE id = ? AND owner_id = ? AND project = ? AND action_type = ? AND status = 'approved'"
+    ).bind(approvalId, ownerId, project, jobType).first();
+    if (!approval) return { ok: false, reason: "valid_approval_not_found" };
+  }
+
+  return { ok: true, capability };
+}
+
 async function runBackgroundEngine(env, controller) {
   if (!env.DB || !env.PHOENIX_OWNER_CHAT_ID) return;
   const ownerId = String(env.PHOENIX_OWNER_CHAT_ID);
@@ -185,6 +220,17 @@ async function runBackgroundEngine(env, controller) {
       claimedCount++;
       await env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "claimed", "Scheduled worker claimed the job").run();
       try {
+        const payload = JSON.parse(job.payload_json || "{}");
+        const authorization = await authorizeBackgroundJob(env, ownerId, job.project, job.job_type, payload);
+        if (!authorization.ok) {
+          const reason = "Permission denied: " + authorization.reason;
+          await env.DB.batch([
+            env.DB.prepare("UPDATE agent_jobs SET status='dead',lease_until=NULL,last_error=?,completed_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?").bind(reason, new Date().toISOString(), job.id, ownerId),
+            env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "permission_denied", reason)
+          ]);
+          failedCount++;
+          continue;
+        }
         let result;
         if (job.job_type === "system_health_check") {
           const [probe, tableRows] = await Promise.all([
