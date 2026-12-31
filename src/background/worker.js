@@ -1,4 +1,4 @@
-import { collectServiceHealth, healthPulseTaskFor } from "./service-health.js";
+import { collectServiceHealth, createServiceBindingFetch, healthPulseTaskFor } from "./service-health.js";
 import { decideRuntimeRecovery } from "./task-state.js";
 
 const WORKER_NAME = "arash-ai-background-staging";
@@ -141,7 +141,7 @@ async function ensureScheduledHealthPulse(db, now) {
   ).run();
 }
 
-async function runHeartbeatTask(db, task, tickId, now) {
+async function runHeartbeatTask(db, task, tickId, now, novaService) {
   const allowed = JSON.parse(task.capability_allowlist_json);
   if (
     task.owner_id !== ALLOWED_OWNER ||
@@ -195,7 +195,7 @@ async function runHeartbeatTask(db, task, tickId, now) {
 
     // Fixed HTTPS GETs only. Responses are reduced to health booleans and timing;
     // no credentials, customer records, or response bodies are retained.
-    const health = await collectServiceHealth({ novaFetchImpl: (url, options) => env.NOVA_API.fetch(url, options) });
+    const health = await collectServiceHealth({ novaFetchImpl: createServiceBindingFetch(novaService) });
     await audit(db, task.task_id, "service_health_snapshot", "running", "running", Date.now(), health);
 
     // The local heartbeat effect remains idempotent and immutable.
@@ -303,7 +303,7 @@ export default {
       `).bind(ALLOWED_CAPABILITY, ALLOWED_OWNER, ALLOWED_SCOPE, now, now).first();
 
       let claimed = false;
-      if (candidate) claimed = await runHeartbeatTask(env.DB, candidate, tickId, now);
+      if (candidate) claimed = await runHeartbeatTask(env.DB, candidate, tickId, now, env.NOVA_API);
 
       await env.DB.prepare(`
         UPDATE background_runtime_ticks
