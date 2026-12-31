@@ -1,4 +1,5 @@
 import { collectServiceHealth, healthPulseTaskFor } from "./service-health.js";
+import { decideRuntimeRecovery } from "./task-state.js";
 
 const WORKER_NAME = "arash-ai-background-staging";
 const ALLOWED_CAPABILITY = "system.heartbeat";
@@ -37,6 +38,89 @@ async function transition(db, taskId, fromState, toState, now, extraSql = "", ex
      RETURNING task_id
   `).bind(toState, now, ...extraValues, taskId, fromState).first();
   if (!result) throw new Error("TASK_STATE_RACE");
+}
+
+
+async function recoverStaleTasks(db, now) {
+  const stale = await db.prepare(`
+    SELECT task_id, state, lease_expires_at, side_effect_started_at, output_digest
+      FROM background_tasks
+     WHERE (state IN ('leased','running') AND lease_expires_at <= ?)
+        OR (state = 'verifying' AND output_digest IS NOT NULL)
+     ORDER BY updated_at ASC
+     LIMIT 25
+  `).bind(now).all();
+
+  for (const task of stale.results || []) {
+    const decision = decideRuntimeRecovery({
+      state: task.state,
+      leaseExpiresAt: task.lease_expires_at,
+      sideEffectStartedAt: task.side_effect_started_at,
+      outputDigest: task.output_digest
+    }, now);
+
+    if (decision.action === "requeue") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'queued',
+               state_version = state_version + 1,
+               lease_owner = NULL,
+               lease_token_hash = NULL,
+               lease_expires_at = NULL,
+               heartbeat_at = NULL,
+               next_run_at = ?,
+               last_error_code = 'LEASE_EXPIRED_BEFORE_EFFECT',
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'leased'
+           AND lease_expires_at <= ?
+           AND side_effect_started_at IS NULL
+         RETURNING task_id
+      `).bind(now, now, task.task_id, now).first();
+      if (changed) {
+        await audit(db, task.task_id, "lease_recovered_safe", "leased", "queued", now, {
+          reason: decision.reason
+        });
+      }
+    } else if (decision.action === "indeterminate") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'indeterminate',
+               state_version = state_version + 1,
+               lease_owner = NULL,
+               lease_token_hash = NULL,
+               lease_expires_at = NULL,
+               heartbeat_at = NULL,
+               last_error_code = 'LEASE_EXPIRED_AFTER_START',
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'running'
+           AND lease_expires_at <= ?
+         RETURNING task_id
+      `).bind(now, task.task_id, now).first();
+      if (changed) {
+        await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", now, {
+          reason: decision.reason
+        });
+      }
+    } else if (decision.action === "complete") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'completed',
+               state_version = state_version + 1,
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'verifying'
+           AND output_digest IS NOT NULL
+         RETURNING task_id
+      `).bind(now, task.task_id).first();
+      if (changed) {
+        await audit(db, task.task_id, "task_completed", "verifying", "completed", now, {
+          recovered_after_restart: true
+        });
+      }
+    }
+  }
 }
 
 async function ensureScheduledHealthPulse(db, now) {
@@ -200,6 +284,7 @@ export default {
     if (!inserted.meta || inserted.meta.changes === 0) return;
 
     try {
+      await recoverStaleTasks(env.DB, now);
       await ensureScheduledHealthPulse(env.DB, now);
       const candidate = await env.DB.prepare(`
         SELECT task_id, owner_id, tenant_scope, capability_id,
