@@ -262,7 +262,7 @@ async function runBackgroundEngine(env, controller) {
           throw new Error("Unsupported job type");
         }
         await env.DB.prepare("UPDATE agent_jobs SET status='succeeded',lease_until=NULL,result_json=?,last_error='',completed_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND owner_id=?").bind(JSON.stringify(result), new Date().toISOString(), job.id, ownerId).run();
-        await env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "succeeded", "Staging system health check passed").run();
+        await env.DB.prepare("INSERT INTO agent_job_events (id,job_id,event_type,details) VALUES (?,?,?,?)").bind(crypto.randomUUID(), job.id, "succeeded", "Background job completed successfully: " + job.job_type).run();
         succeededCount++;
       } catch (jobError) {
         const message = String(jobError?.message || jobError).slice(0, 500);
