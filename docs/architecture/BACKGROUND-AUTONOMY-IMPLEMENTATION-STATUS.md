@@ -11,7 +11,7 @@
 ## Proposed in this follow-up branch — not deployed yet
 
 - Add a fixed read-only service-health pulse every 15 minutes under the existing Tier 0 heartbeat task.
-- Probe only the isolated NOVA pilot API readiness endpoint and Phoenix 72 staging Worker liveness endpoint, using HTTPS GET, a five-second timeout, and no credentials.
+- Probe only the isolated NOVA pilot API readiness endpoint through a dedicated internal service binding and Phoenix 72 staging Worker liveness endpoint through HTTPS GET, using a five-second timeout and no credentials.
 - Retain only aggregate booleans, HTTP status codes, and elapsed milliseconds in append-only audit metadata. Do not retain response bodies, customer data, or secrets.
 - Extend the existing read-only `GET /health` response to include the latest aggregate health snapshot.
 - Add unit tests for deterministic schedule/idempotency, healthy and unhealthy responses, network failures, and response-data redaction.
@@ -28,7 +28,7 @@
 ## Resource boundaries
 
 - `arash-ai-background-staging` is bound only to `arash-ai-autonomy-staging`.
-- NOVA staging health is checked through the isolated `nova-pilot-staging` API Worker in the separate Arash AI Cloudflare account.
+- NOVA staging health is checked through a dedicated service binding to the isolated `nova-pilot-staging` API Worker; no NOVA D1 binding or credential is granted.
 - Phoenix health is a liveness-only check against the staging Worker root endpoint. Its authenticated `/api/health` route is intentionally not called because the background Worker has no Phoenix API credential.
 - The existing `phoenix72-staging` database is not bound to the autonomy Worker. The mixed-use NOVA/Phoenix data store remains outside the agent's database permissions.
 - The older `arash-ai-os-staging` Worker and the isolated NOVA staging resources remain separate from Production.
