@@ -6,14 +6,14 @@
 - Dedicated isolated Cloudflare resources in the separate **Arash AI** account: Worker `arash-ai-background-staging` and D1 `arash-ai-autonomy-staging` (EU jurisdiction). The Worker is bound only to this operational D1.
 - The Worker has a five-minute Cron trigger, a read-only `GET /health` route, and one fixed Tier 0 capability: `system.heartbeat`.
 - The seeded first heartbeat task completed. Subsequent Cron ticks were observed as completed in D1. The audit and effect ledgers are append-only and effect execution is idempotent.
-- The Worker has no AI, KV, NOVA, Phoenix, or customer-data D1 binding. No production resource or live business data was changed.
+- The Worker has no AI, KV, Phoenix, or customer-data binding. Its only application-service binding is the fixed read-only NOVA staging health target; no NOVA D1 binding exists. No production resource or live business data was changed.
 
 ## Follow-up health monitoring — deployed to isolated staging
 
 - The existing Tier 0 heartbeat task now creates a fixed read-only service-health pulse every 15 minutes.
 - Probe only the isolated NOVA pilot API readiness endpoint through a dedicated internal service binding and Phoenix 72 staging Worker liveness endpoint through HTTPS GET, using a five-second timeout and no credentials.
 - Retain only aggregate booleans, HTTP status codes, and elapsed milliseconds in append-only audit metadata. Do not retain response bodies, customer data, or secrets.
-- Extend the existing read-only `GET /health` response to include the latest aggregate health snapshot.
+- The Worker code exposes a read-only `GET /health` response with the latest aggregate snapshot; its workers.dev public subdomain remains disabled.
 - CI tests cover deterministic scheduling, healthy and unhealthy responses, network failures, response-data redaction, and conservative restart recovery.
 - No D1 schema migration is required for this slice. No task submission API or write-capable operation is introduced.
 
@@ -35,7 +35,7 @@
 
 ## Remaining work before broader autonomy
 
-1. Deploy this follow-up only to the isolated staging Worker and verify the service-health pulse end-to-end from D1 audit metadata and the read-only `/health` response.
+1. Verified end-to-end on 2026-12-31: the manual Tier 0 acceptance task completed; NOVA returned HTTP 200 with database readiness true, and Phoenix staging returned HTTP 200.
 2. Add lease-expiry, overlapping-tick, interrupted-execution, and kill-switch runtime tests.
 3. Add a tightly authenticated task-submission interface with replay-safe idempotency before enabling operator-created tasks.
 4. Implement single-use, expiring, payload-bound approvals and atomic approval consumption before any Tier 2/3 or write-capable operation.
