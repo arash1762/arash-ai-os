@@ -183,44 +183,58 @@ async function runHeartbeatTask(db, task, tickId, now, novaService) {
   ).first();
 
   if (!leased) return false;
-  await audit(db, task.task_id, "task_leased", "queued", "leased", now, { worker: WORKER_NAME, tickId });
+  let lastEventAt = now;
+  const eventAt = () => {
+    lastEventAt = Math.max(Date.now(), lastEventAt + 1);
+    return lastEventAt;
+  };
 
   try {
+    const leasedAt = eventAt();
+    await audit(db, task.task_id, "task_leased", "queued", "leased", leasedAt, { worker: WORKER_NAME, tickId });
+
+    const startedAt = eventAt();
     await transition(
-      db, task.task_id, "leased", "running", now,
+      db, task.task_id, "leased", "running", startedAt,
       ", heartbeat_at = ?, side_effect_started_at = ?",
-      [now, now]
+      [startedAt, startedAt]
     );
-    await audit(db, task.task_id, "task_started", "leased", "running", now, { capability: ALLOWED_CAPABILITY });
+    await audit(db, task.task_id, "task_started", "leased", "running", startedAt, { capability: ALLOWED_CAPABILITY });
 
     // Fixed HTTPS GETs only. Responses are reduced to health booleans and timing;
     // no credentials, customer records, or response bodies are retained.
     const health = await collectServiceHealth({ novaFetchImpl: createServiceBindingFetch(novaService) });
-    await audit(db, task.task_id, "service_health_snapshot", "running", "running", Date.now(), health);
+    const snapshotAt = eventAt();
+    await audit(db, task.task_id, "service_health_snapshot", "running", "running", snapshotAt, health);
 
     // The local heartbeat effect remains idempotent and immutable.
+    const effectAt = eventAt();
     await db.prepare(`
       INSERT OR IGNORE INTO background_task_effects (task_id, effect_name, executed_at)
       VALUES (?, ?, ?)
-    `).bind(task.task_id, ALLOWED_CAPABILITY, now).run();
+    `).bind(task.task_id, ALLOWED_CAPABILITY, effectAt).run();
 
+    const outputDigest = "sha256:" + await sha256(JSON.stringify(health));
+    const verifyingAt = eventAt();
     await transition(
-      db, task.task_id, "running", "verifying", now,
+      db, task.task_id, "running", "verifying", verifyingAt,
       ", output_digest = ?, lease_owner = NULL, lease_token_hash = NULL, lease_expires_at = NULL, heartbeat_at = ?",
-      ["sha256:" + await sha256(JSON.stringify(health)), now]
+      [outputDigest, verifyingAt]
     );
-    await audit(db, task.task_id, "task_verified", "running", "verifying", now, {
+    await audit(db, task.task_id, "task_verified", "running", "verifying", verifyingAt, {
       effect: ALLOWED_CAPABILITY,
       nova_ok: health.nova.ok,
       phoenix_ok: health.phoenix.ok
     });
 
-    await transition(db, task.task_id, "verifying", "completed", now);
-    await audit(db, task.task_id, "task_completed", "verifying", "completed", now, { effect: ALLOWED_CAPABILITY });
+    const completedAt = eventAt();
+    await transition(db, task.task_id, "verifying", "completed", completedAt);
+    await audit(db, task.task_id, "task_completed", "verifying", "completed", completedAt, { effect: ALLOWED_CAPABILITY });
     await db.prepare("UPDATE background_runtime_ticks SET claimed_task_id = ? WHERE tick_id = ?")
       .bind(task.task_id, tickId).run();
     return true;
   } catch (error) {
+    const failureAt = eventAt();
     // Once a local effect may have started, do not replay automatically.
     await db.prepare(`
       UPDATE background_tasks
@@ -235,9 +249,9 @@ async function runHeartbeatTask(db, task, tickId, now, novaService) {
        WHERE task_id = ? AND state IN ('leased','running','verifying')
     `).bind(
       error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN",
-      Date.now(), task.task_id
+      failureAt, task.task_id
     ).run();
-    await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", Date.now(), {
+    await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", failureAt, {
       code: error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN"
     });
     throw error;
