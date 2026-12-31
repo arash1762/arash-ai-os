@@ -1,3 +1,6 @@
+import { collectServiceHealth, createServiceBindingFetch, healthPulseTaskFor } from "./service-health.js";
+import { decideRuntimeRecovery } from "./task-state.js";
+
 const WORKER_NAME = "arash-ai-background-staging";
 const ALLOWED_CAPABILITY = "system.heartbeat";
 const ALLOWED_OWNER = "arash-owner";
@@ -37,7 +40,108 @@ async function transition(db, taskId, fromState, toState, now, extraSql = "", ex
   if (!result) throw new Error("TASK_STATE_RACE");
 }
 
-async function runHeartbeatTask(db, task, tickId, now) {
+
+async function recoverStaleTasks(db, now) {
+  const stale = await db.prepare(`
+    SELECT task_id, state, lease_expires_at, side_effect_started_at, output_digest
+      FROM background_tasks
+     WHERE (state IN ('leased','running') AND lease_expires_at <= ?)
+        OR (state = 'verifying' AND output_digest IS NOT NULL)
+     ORDER BY updated_at ASC
+     LIMIT 25
+  `).bind(now).all();
+
+  for (const task of stale.results || []) {
+    const decision = decideRuntimeRecovery({
+      state: task.state,
+      leaseExpiresAt: task.lease_expires_at,
+      sideEffectStartedAt: task.side_effect_started_at,
+      outputDigest: task.output_digest
+    }, now);
+
+    if (decision.action === "requeue") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'queued',
+               state_version = state_version + 1,
+               lease_owner = NULL,
+               lease_token_hash = NULL,
+               lease_expires_at = NULL,
+               heartbeat_at = NULL,
+               next_run_at = ?,
+               last_error_code = 'LEASE_EXPIRED_BEFORE_EFFECT',
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'leased'
+           AND lease_expires_at <= ?
+           AND side_effect_started_at IS NULL
+         RETURNING task_id
+      `).bind(now, now, task.task_id, now).first();
+      if (changed) {
+        await audit(db, task.task_id, "lease_recovered_safe", "leased", "queued", now, {
+          reason: decision.reason
+        });
+      }
+    } else if (decision.action === "indeterminate") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'indeterminate',
+               state_version = state_version + 1,
+               lease_owner = NULL,
+               lease_token_hash = NULL,
+               lease_expires_at = NULL,
+               heartbeat_at = NULL,
+               last_error_code = 'LEASE_EXPIRED_AFTER_START',
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'running'
+           AND lease_expires_at <= ?
+         RETURNING task_id
+      `).bind(now, task.task_id, now).first();
+      if (changed) {
+        await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", now, {
+          reason: decision.reason
+        });
+      }
+    } else if (decision.action === "complete") {
+      const changed = await db.prepare(`
+        UPDATE background_tasks
+           SET state = 'completed',
+               state_version = state_version + 1,
+               updated_at = ?
+         WHERE task_id = ?
+           AND state = 'verifying'
+           AND output_digest IS NOT NULL
+         RETURNING task_id
+      `).bind(now, task.task_id).first();
+      if (changed) {
+        await audit(db, task.task_id, "task_completed", "verifying", "completed", now, {
+          recovered_after_restart: true
+        });
+      }
+    }
+  }
+}
+
+async function ensureScheduledHealthPulse(db, now) {
+  const scheduled = healthPulseTaskFor(now);
+  const inputDigest = "sha256:" + await sha256("arash-ai-health-pulse:v1:nova-api:phoenix-staging");
+  await db.prepare(`
+    INSERT OR IGNORE INTO background_tasks (
+      task_id, owner_id, tenant_scope, task_label, capability_id,
+      capability_allowlist_json, autonomy_tier, state, idempotency_key,
+      input_digest, attempt_count, max_attempts, next_run_at, expires_at,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 0, 'queued', ?, ?, 0, 3, ?, ?, ?, ?)
+  `).bind(
+    scheduled.taskId, ALLOWED_OWNER, ALLOWED_SCOPE,
+    "ARASH AI / NOVA / Phoenix read-only health pulse",
+    ALLOWED_CAPABILITY, JSON.stringify([ALLOWED_CAPABILITY]),
+    scheduled.idempotencyKey, inputDigest, now, scheduled.expiresAt, now, now
+  ).run();
+}
+
+async function runHeartbeatTask(db, task, tickId, now, novaService) {
   const allowed = JSON.parse(task.capability_allowlist_json);
   if (
     task.owner_id !== ALLOWED_OWNER ||
@@ -79,37 +183,59 @@ async function runHeartbeatTask(db, task, tickId, now) {
   ).first();
 
   if (!leased) return false;
-  await audit(db, task.task_id, "task_leased", "queued", "leased", now, { worker: WORKER_NAME, tickId });
+  let lastEventAt = now;
+  const eventAt = () => {
+    lastEventAt = Math.max(Date.now(), lastEventAt + 1);
+    return lastEventAt;
+  };
 
   try {
-    await transition(
-      db, task.task_id, "leased", "running", now,
-      ", heartbeat_at = ?, side_effect_started_at = ?",
-      [now, now]
-    );
-    await audit(db, task.task_id, "task_started", "leased", "running", now, { capability: ALLOWED_CAPABILITY });
+    const leasedAt = eventAt();
+    await audit(db, task.task_id, "task_leased", "queued", "leased", leasedAt, { worker: WORKER_NAME, tickId });
 
-    // The only executable capability in this first staging runtime is a
-    // fixed, local, idempotent heartbeat record. No network or customer data.
+    const startedAt = eventAt();
+    await transition(
+      db, task.task_id, "leased", "running", startedAt,
+      ", heartbeat_at = ?, side_effect_started_at = ?",
+      [startedAt, startedAt]
+    );
+    await audit(db, task.task_id, "task_started", "leased", "running", startedAt, { capability: ALLOWED_CAPABILITY });
+
+    // Fixed HTTPS GETs only. Responses are reduced to health booleans and timing;
+    // no credentials, customer records, or response bodies are retained.
+    const health = await collectServiceHealth({ novaFetchImpl: createServiceBindingFetch(novaService) });
+    const snapshotAt = eventAt();
+    await audit(db, task.task_id, "service_health_snapshot", "running", "running", snapshotAt, health);
+
+    // The local heartbeat effect remains idempotent and immutable.
+    const effectAt = eventAt();
     await db.prepare(`
       INSERT OR IGNORE INTO background_task_effects (task_id, effect_name, executed_at)
       VALUES (?, ?, ?)
-    `).bind(task.task_id, ALLOWED_CAPABILITY, now).run();
+    `).bind(task.task_id, ALLOWED_CAPABILITY, effectAt).run();
 
+    const outputDigest = "sha256:" + await sha256(JSON.stringify(health));
+    const verifyingAt = eventAt();
     await transition(
-      db, task.task_id, "running", "verifying", now,
+      db, task.task_id, "running", "verifying", verifyingAt,
       ", output_digest = ?, lease_owner = NULL, lease_token_hash = NULL, lease_expires_at = NULL, heartbeat_at = ?",
-      ["sha256:" + await sha256("system.heartbeat:v1"), now]
+      [outputDigest, verifyingAt]
     );
-    await audit(db, task.task_id, "task_verified", "running", "verifying", now, { effect: ALLOWED_CAPABILITY });
+    await audit(db, task.task_id, "task_verified", "running", "verifying", verifyingAt, {
+      effect: ALLOWED_CAPABILITY,
+      nova_ok: health.nova.ok,
+      phoenix_ok: health.phoenix.ok
+    });
 
-    await transition(db, task.task_id, "verifying", "completed", now);
-    await audit(db, task.task_id, "task_completed", "verifying", "completed", now, { effect: ALLOWED_CAPABILITY });
+    const completedAt = eventAt();
+    await transition(db, task.task_id, "verifying", "completed", completedAt);
+    await audit(db, task.task_id, "task_completed", "verifying", "completed", completedAt, { effect: ALLOWED_CAPABILITY });
     await db.prepare("UPDATE background_runtime_ticks SET claimed_task_id = ? WHERE tick_id = ?")
       .bind(task.task_id, tickId).run();
     return true;
   } catch (error) {
-    // Once a side effect may have started, do not replay automatically.
+    const failureAt = eventAt();
+    // Once a local effect may have started, do not replay automatically.
     await db.prepare(`
       UPDATE background_tasks
          SET state = 'indeterminate',
@@ -123,9 +249,9 @@ async function runHeartbeatTask(db, task, tickId, now) {
        WHERE task_id = ? AND state IN ('leased','running','verifying')
     `).bind(
       error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN",
-      Date.now(), task.task_id
+      failureAt, task.task_id
     ).run();
-    await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", Date.now(), {
+    await audit(db, task.task_id, "task_indeterminate", "running", "indeterminate", failureAt, {
       code: error?.message === "BACKGROUND_POLICY_DENIED" ? "POLICY_DENIED" : "EXECUTION_UNCERTAIN"
     });
     throw error;
@@ -136,12 +262,26 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
-      const latest = await env.DB.prepare(`
-        SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
-          FROM background_runtime_ticks
-         ORDER BY started_at DESC LIMIT 1
-      `).first();
-      return json({ ok: true, service: WORKER_NAME, latestTick: latest ?? null });
+      const [latest, latestHealthRow] = await Promise.all([
+        env.DB.prepare(`
+          SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
+            FROM background_runtime_ticks
+           ORDER BY started_at DESC LIMIT 1
+        `).first(),
+        env.DB.prepare(`
+          SELECT metadata_json, created_at
+            FROM background_task_audit
+           WHERE event_type = 'service_health_snapshot'
+           ORDER BY created_at DESC LIMIT 1
+        `).first()
+      ]);
+      let latestHealth = null;
+      if (latestHealthRow) {
+        try {
+          latestHealth = { ...JSON.parse(latestHealthRow.metadata_json), recorded_at: latestHealthRow.created_at };
+        } catch { latestHealth = { ok: false, error_code: "INVALID_HEALTH_AUDIT" }; }
+      }
+      return json({ ok: true, service: WORKER_NAME, latestTick: latest ?? null, latestHealth });
     }
     return json({ error: "not_found" }, 404);
   },
@@ -158,6 +298,8 @@ export default {
     if (!inserted.meta || inserted.meta.changes === 0) return;
 
     try {
+      await recoverStaleTasks(env.DB, now);
+      await ensureScheduledHealthPulse(env.DB, now);
       const candidate = await env.DB.prepare(`
         SELECT task_id, owner_id, tenant_scope, capability_id,
                capability_allowlist_json, autonomy_tier
@@ -175,7 +317,7 @@ export default {
       `).bind(ALLOWED_CAPABILITY, ALLOWED_OWNER, ALLOWED_SCOPE, now, now).first();
 
       let claimed = false;
-      if (candidate) claimed = await runHeartbeatTask(env.DB, candidate, tickId, now);
+      if (candidate) claimed = await runHeartbeatTask(env.DB, candidate, tickId, now, env.NOVA_API);
 
       await env.DB.prepare(`
         UPDATE background_runtime_ticks
