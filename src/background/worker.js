@@ -195,7 +195,7 @@ async function runHeartbeatTask(db, task, tickId, now) {
 
     // Fixed HTTPS GETs only. Responses are reduced to health booleans and timing;
     // no credentials, customer records, or response bodies are retained.
-    const health = await collectServiceHealth();
+    const health = await collectServiceHealth({ novaFetchImpl: (url, options) => env.NOVA_API.fetch(url, options) });
     await audit(db, task.task_id, "service_health_snapshot", "running", "running", Date.now(), health);
 
     // The local heartbeat effect remains idempotent and immutable.
