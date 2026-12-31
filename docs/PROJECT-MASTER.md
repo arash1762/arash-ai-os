@@ -29,7 +29,7 @@ Repositories:
 
 Current GitHub evidence (2026-12-31):
 - Backend PR #48 is open, Draft, and targets `integration/pilot-candidate`; current head reported as `683f16935758866daacd3d6184354871f3f917c3`.
-- PR #48's latest reported CI includes successful local Wrangler/Worker/D1 integration checks. This is not a production deployment or a full live recovery drill.
+- PR #48's head `683f16935758866daacd3d6184354871f3f917c3` currently has all four observed pull-request workflows successful: vehicle-plate validation, vehicle-catalog validation, NOVA Worker validation, and real Worker + local D1 integration. This is not a production deployment or a full live recovery drill.
 - PR #49 (vehicle suggestions/trust/reminders) and #50 (QR service cards) are open Drafts. QR is lower priority and must not block the core workshop pilot.
 - PR #51 is a Draft disaster-recovery runbook. It explicitly distinguishes an isolated SQLite restore from the still-pending full Worker + D1 recovery rehearsal.
 - PR #47 is superseded; do not merge it.
