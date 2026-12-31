@@ -96,10 +96,10 @@ export default {
         if (url.pathname === "/api/automation/jobs" && request.method === "POST") {
           const body = await readJson(request);
           const project = ["arash-ai", "nova", "phoenix72"].includes(body.project) ? body.project : "arash-ai";
-          if (body.job_type !== "system_health_check") return json({ error: "Unsupported job type" }, 400);
+          if (!["system_health_check", "queue_health_check"].includes(body.job_type)) return json({ error: "Unsupported job type" }, 400);
           const id = crypto.randomUUID();
           const now = Math.floor(Date.now() / 1000);
-          await env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, requireOwnerId(env), project, "system_health_check", "{}", now, "manual:" + id).run();
+          await env.DB.prepare("INSERT INTO agent_jobs (id,owner_id,project,job_type,payload_json,status,available_at,dedupe_key) VALUES (?,?,?,?,?,'queued',?,?)").bind(id, requireOwnerId(env), project, body.job_type, "{}", now, "manual:" + id).run();
           return json({ ok: true, job_id: id, status: "queued" }, 202);
         }
 
@@ -196,6 +196,22 @@ async function runBackgroundEngine(env, controller) {
           const missing = required.filter(table => !found.has(table));
           result = { ok: probe?.ok === 1 && missing.length === 0, checked_at: new Date().toISOString(), worker: workerName, runtime: { d1: probe?.ok === 1, ai: Boolean(env.AI), telegram: Boolean(env.BOT_TOKEN), dashboard: Boolean(env.PHOENIX_DASHBOARD_PASSWORD && env.PHOENIX_SESSION_SECRET) }, tables_found: Array.from(found), missing_tables: missing, cron: controller?.cron || "" };
           if (!result.ok) throw new Error("Health check failed; missing tables: " + missing.join(", "));
+        } else if (job.job_type === "queue_health_check") {
+          const [byStatus, ready, expired] = await Promise.all([
+            env.DB.prepare("SELECT status,COUNT(*) AS count FROM agent_jobs WHERE owner_id = ? GROUP BY status ORDER BY status").bind(ownerId).all(),
+            env.DB.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE owner_id = ? AND status IN ('queued','retry') AND available_at <= ?").bind(ownerId, now).first(),
+            env.DB.prepare("SELECT COUNT(*) AS count FROM agent_jobs WHERE owner_id = ? AND status = 'running' AND lease_until IS NOT NULL AND lease_until < ?").bind(ownerId, now).first()
+          ]);
+          result = {
+            ok: true,
+            checked_at: new Date().toISOString(),
+            worker: workerName,
+            queue: {
+              by_status: byStatus.results || [],
+              ready_jobs: Number(ready?.count || 0),
+              expired_leases: Number(expired?.count || 0)
+            }
+          };
         } else {
           throw new Error("Unsupported job type");
         }
