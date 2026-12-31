@@ -37,6 +37,6 @@
 
 1. Verified end-to-end on 2026-12-31 with an automatic 15-minute pulse: NOVA returned HTTP 200 with database readiness true, Phoenix staging returned HTTP 200, the task completed in one attempt with one immutable effect, and the audit sequence was chronologically correct.
 2. Add lease-expiry, overlapping-tick, interrupted-execution, and kill-switch runtime tests.
-3. Add a tightly authenticated task-submission interface with replay-safe idempotency before enabling operator-created tasks.
-4. Implement single-use, expiring, payload-bound approvals and atomic approval consumption before any Tier 2/3 or write-capable operation.
+3. Staging implementation in PR #10 adds a bearer-authenticated owner task API, fixed Tier 0 capability allowlist, five-minute single-use approvals bound to a canonical task digest, atomic approval consumption + enqueue, owner-scoped reads, and idempotency conflict handling. It is not deployed; the Worker fails closed until `BACKGROUND_OWNER_TOKEN` is provisioned as a secret.
+4. The current approval schema intentionally authorizes only `system.heartbeat`. Generalized approvals for Tier 2/3, write-capable actions, rollback plans, and business-data access remain unimplemented and prohibited.
 5. Keep all external messaging, publishing, spending, production changes, and customer-data mutations behind explicit owner approval.
