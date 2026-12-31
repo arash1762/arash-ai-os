@@ -1,50 +1,37 @@
 # Background autonomy implementation status
 
-## Implemented in this branch
+## Implemented
 
-- Pure task-state transition and policy helpers; no network, timer, credential, or side-effect code.
-- Fail-closed authorization checks for trusted identity, tenant scope, capability allowlist, expiry, attempt budget, autonomy tier, kill switch, and Tier 2 reversibility/idempotency guards.
-- Expired-lease recovery: requeue only when there is explicit proof that no side effect began; otherwise mark indeterminate.
-- Idempotency decision rules and bounded retry calculation.
-- D1/SQLite schema draft for durable task state and append-only audit events.
-- Node built-in tests and CI workflow; SQLite migration is validated against an in-memory database.
+- Pure task-state and policy helpers: fail-closed identity/scope checks, capability allowlists, expiry, attempt budgets, autonomy tiers, kill-switch checks, and Tier 2 reversibility/idempotency guards.
+- Durable D1 task state, append-only audit events, five-minute runtime ticks, immutable effect records, deterministic task idempotency, and a Tier 0 scheduled Worker.
+- Dedicated isolated Cloudflare resources in the separate **Arash AI** account: Worker `arash-ai-background-staging` and D1 `arash-ai-autonomy-staging` (EU jurisdiction). The Worker is bound only to this operational D1.
+- The Worker runs a local heartbeat task and, on a fixed 15-minute cadence, schedules a read-only health pulse for the isolated NOVA pilot API and the Phoenix 72 staging Worker.
+- Health probes use fixed HTTPS GET URLs, bounded timeouts, no credentials, no customer/business data, and no response-body retention. Only status booleans, HTTP status codes, and elapsed milliseconds are stored in append-only audit metadata.
+- `GET /health` exposes only the latest runtime tick and aggregate service-health summary. All other HTTP routes remain unavailable.
+- The seeded first heartbeat task completed. Subsequent Cron ticks are being recorded as completed in D1.
+- Node built-in CI validates task lifecycle, schema constraints, tick deduplication, effect idempotency, immutable audit/effect ledgers, and the bounded health-probe helpers.
 
 ## Explicitly not implemented or enabled
 
-- No D1 binding or migration has been applied.
-- No n8n workflow was edited or activated.
-- No worker, cron trigger, queue consumer, or Telegram notification was started.
-- No production resource, live database, secret, credential, or external channel was accessed or changed.
-- No claim is made that background jobs currently execute unattended.
+- No general-purpose task submission API or user-facing task manager.
+- No arbitrary code execution, model invocation, customer-data access, NOVA business-data mutation, Phoenix data mutation, messaging, publishing, spending, or external account actions.
+- No write-capable autonomy tier is enabled in the runtime.
+- No n8n workflow was edited or activated; no VPS process was added.
+- No Production Worker, Production D1, production secret, or live business data was changed.
+- No automatic notifications are sent; health results are available through the read-only status endpoint and D1 audit trail.
 
-## VPS findings (read-only)
+## Resource boundaries
 
-The current n8n installation has one active Telegram webhook bridge that checks NOVA health and returns a response. The other two workflows are inactive. No scheduled trigger was found in the workflow inventory. The Compose deployment runs only n8n, with a 0.75 CPU and 850 MB memory limit. This is not sufficient evidence for a durable background worker, and adding a second always-on process before measuring capacity would be unsafe.
+- `arash-ai-background-staging` is bound only to `arash-ai-autonomy-staging`.
+- NOVA health is read from the isolated `nova-pilot-staging` API Worker in the separate Arash AI Cloudflare account.
+- Phoenix health is a liveness-only check against the staging Worker root endpoint. Its authenticated `/api/health` route is intentionally not called because the background Worker has no Phoenix API credential.
+- The existing `phoenix72-staging` database is not bound to the autonomy Worker. The mixed-use NOVA/Phoenix data store remains outside the agent's database permissions.
+- The older `arash-ai-os-staging` Worker and the isolated NOVA staging resources remain separate from Production.
 
-The next integration step is to review and test an atomic D1 claim/lease adapter against an explicitly approved staging database, then connect a harmless Tier 0 scheduled task. The live n8n deployment remains untouched until that test and review pass.
+## Remaining work before broader autonomy
 
-## Cloudflare staging audit (read-only)
-
-- The existing `arash-ai-os-staging` Worker has a D1 binding named `DB` to `phoenix72-staging`, and its Cron schedule list is empty.
-- `phoenix72-staging` is a shared database containing Phoenix control-plane tables as well as NOVA workshop/customer and commerce tables. It is not an acceptable place for a new autonomous-job store because the Worker binding would expose a broad mixed-data surface.
-- The separate `arash-ai-memory` database also contains workshop/customer-related tables and is not suitable for a new job queue.
-- The newer `Arash AI` Cloudflare account currently exposes `nova-pilot-staging-db` and NOVA staging Workers; that database belongs to the NOVA staging environment and must not be repurposed for agent operational state.
-- Therefore, the next safe runtime slice needs a dedicated, isolated staging D1 database for ARASH AI operational jobs, plus a separate binding and Cron schedule on an approved staging Worker. No database or Worker setting was changed during this audit.
-
-- The Cloudflare Workers Builds preview for this PR failed before deployment with `Preview ai binding is defined more than once`. The build used `npx wrangler preview`; deployment state was `Not deployed`. This is a Preview/build-configuration blocker, not a successful runtime test, and no Worker version was deployed.
-
-## Isolated staging runtime — created with owner approval
-
-- Created D1 database `arash-ai-autonomy-staging` in the Arash AI Cloudflare account, EU jurisdiction / EEUR primary, read replication disabled. Database ID is managed in the Cloudflare account; it is not embedded in source documentation.
-- Applied the task, append-only audit, runtime tick, and idempotent effect schema to that new database only.
-- Uploaded a separate Worker `arash-ai-background-staging` with exactly one D1 binding named `DB` to the new database. It has no AI, KV, NOVA, Phoenix, or external-service bindings.
-- Configured a five-minute Cron trigger. The Worker exposes only a read-only `GET /health` endpoint; all other HTTP requests return 404.
-- The only executable capability is the fixed Tier 0 `system.heartbeat` task for the ARASH AI project scope. It cannot run arbitrary code, invoke a model, access customer records, send messages, or perform writes outside the staging task/audit/tick tables.
-- Seeded one test task, `task-heartbeat-001`, with a bounded expiry and three-attempt maximum. The first scheduled run is pending verification by reading the tick, task, effect, and audit records after Cron fires.
-- No existing Worker, NOVA database, Phoenix database, production resource, secret, billing plan, or n8n workflow was modified. No paid plan was enabled.
-
-## Remaining verification
-
-- Confirm the scheduled invocation writes a completed runtime tick.
-- Confirm the seeded heartbeat task reaches `completed` exactly once and has the expected append-only audit trail.
-- Add a dedicated runtime test harness for simulated lease expiry, overlapping ticks, and interrupted execution before enabling any capability beyond this fixed Tier 0 heartbeat.
+1. Verify the deployed service-health pulse end-to-end from D1 audit metadata and the read-only `/health` response.
+2. Add lease-expiry, overlapping-tick, interrupted-execution, and kill-switch runtime tests.
+3. Add a tightly authenticated task-submission interface with replay-safe idempotency before enabling operator-created tasks.
+4. Implement single-use, expiring, payload-bound approvals and atomic approval consumption before any Tier 2/3 or write-capable operation.
+5. Keep all external messaging, publishing, spending, production changes, and customer-data mutations behind explicit owner approval.
