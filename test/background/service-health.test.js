@@ -56,3 +56,19 @@ test("network failures become bounded unhealthy summaries", async () => {
   assert.equal(result.nova.error_code, "NETWORK_OR_TIMEOUT");
   assert.equal(JSON.stringify(result).includes("secret-bearing"), false);
 });
+
+
+test("NOVA can be checked through a dedicated internal service binding", async () => {
+  let internalCalls = 0;
+  const fetchImpl = async () => new Response("ARASH AI OS Phoenix 72 is running 🚀", { status: 200 });
+  const novaFetchImpl = async (url, options) => {
+    internalCalls += 1;
+    assert.ok(url.includes("nova-pilot-staging"));
+    assert.equal(options.method, "GET");
+    return new Response(JSON.stringify({ status: "running", product: "NOVA", database: true }), { status: 200 });
+  };
+  const result = await collectServiceHealth({ fetchImpl, novaFetchImpl, now: () => 100 });
+  assert.equal(internalCalls, 1);
+  assert.equal(result.nova.ok, true);
+  assert.equal(result.phoenix.ok, true);
+});
