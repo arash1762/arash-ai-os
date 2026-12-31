@@ -34,6 +34,7 @@ Current GitHub evidence (2026-12-31):
 - PR #51 is a Draft disaster-recovery runbook. It explicitly distinguishes an isolated SQLite restore from the still-pending full Worker + D1 recovery rehearsal.
 - PR #47 is superseded; do not merge it.
 - The owner-reference vehicle table is authoritative for values explicitly supplied by Arash. Generic 206 and 206 SD remain 3.75 L with filter / 3.25 L without filter. TU5 rule: 3.75 / 3.5. TU3 rule: 3.5 / 3.25. Do not silently substitute external estimates or mark uncertain values verified.
+- Code review of release head `683f169` confirms workshop sessions are revalidated against active status and `session_version`; workshop API queries use the authenticated workshop ID for tenant scope. The cross-tenant suite covers IDOR, forged `workshop_id`, read leakage, and partial writes; CI passed 101/101 Worker tests. This is strong test evidence, not a substitute for live two-workshop staging validation.
 - Workshop password changes are admin-only. Service/customer data must remain scoped to the owning workshop.
 - Production remains untouched until security review, real-device testing, recovery rehearsal, and explicit approval.
 
