@@ -66,6 +66,18 @@ class AgentJobsMigrationTest(unittest.TestCase):
             )
         db.close()
 
+    def test_worker_enforces_permissions_at_enqueue_and_execution(self):
+        worker = (ROOT / "worker.js").read_text()
+        self.assertIn("authorizeBackgroundJob(env, ownerId, project, body.job_type, payload)", worker)
+        self.assertIn("authorizeBackgroundJob(env, ownerId, job.project, job.job_type, payload)", worker)
+        self.assertIn("if (!permission || Number(permission.allowed) !== 1)", worker)
+        self.assertIn("if (Number(permission.requires_approval) === 1)", worker)
+        self.assertIn("status = 'approved'", worker)
+        self.assertIn('"permission_denied"', worker)
+        self.assertIn('system_health_check: "read_project_data"', worker)
+        self.assertIn('queue_health_check: "read_project_data"', worker)
+        self.assertIn("job_type_not_authorized", worker)
+
 
 if __name__ == "__main__":
     unittest.main()
