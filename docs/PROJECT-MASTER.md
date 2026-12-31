@@ -17,7 +17,7 @@ Build one coherent, owner-controlled ARASH AI ecosystem. NOVA, Phoenix 72, the A
 - Personal memory is isolated from NOVA workshop/customer data. Do not copy identifiable customer data into personal memory.
 - Free/low-cost first. No new paid service, credit, server, or infrastructure without approval.
 - Arash retains ownership and final approval. Public content is never published without final approval.
-- Arash Oil Shop remains paused until explicitly reactivated. Nemotron evaluation remains out of scope.
+- Arash Oil Shop is active in the execution roadmap again. Drafting and internal preparation are allowed; public publishing, customer/supplier messaging, orders, payments, paid ads and spending require explicit approval. Nemotron evaluation remains out of scope.
 
 ## Portfolio and current evidence
 
@@ -84,9 +84,14 @@ Required work:
 
 ### 4. Infrastructure and operations
 
-Known historical baseline (must be re-verified before operational decisions):
-- Ubuntu VPS, 1 vCPU, approximately 1.9 GiB RAM and 39 GiB disk.
-- Docker-hosted n8n on localhost:5678.
+Fresh read-only VPS evidence (2026-12-31):
+- Ubuntu 22.04 family, 1 vCPU, 1.9 GiB RAM, 39 GiB disk; approximately 29 GiB free and 1.1 GiB RAM available at inspection.
+- Docker active; n8n 3.5.6 container `arash-n8n` running with `unless-stopped`, localhost-only port 127.0.0.1:5678 and persistent volume `n8n_n8n_data`.
+- n8n `/healthz`, `/healthz/readiness`, and `/healthz/liveness` returned HTTP 200.
+- Active workflow `ARASH AI — Phoenix Command Router` currently checks NOVA `/health` and formats a status response; it is not yet a full permission-enforced command execution gateway.
+- Three workflow rows exist in the n8n SQLite database; one is active and two are inactive. Credential table count is zero. No recent execution rows were found in the inspected execution table.
+- No root crontab entry was found. Backup script exists but no matching cron/systemd timer reference was found in searched locations.
+- Backup archives exist locally; remote integrity and full restore validity are unverified. Preserve all archives until validation.
 - Cloudflare Workers/Pages and D1 are used by NOVA and Phoenix.
 
 Audit required:
@@ -98,7 +103,11 @@ Audit required:
 
 ### 5. ARASH Oil Shop
 
-Status: PAUSED. No posts, outreach, orders, automation activation, paid tools, or spending until Arash explicitly reactivates this work. Preserve existing brand/product rules for later use.
+Status: ACTIVE IN ROADMAP (reactivated by Arash on 2026-12-31).
+
+Goal: create a reliable inquiry → lead → verified supply → order → delivery → follow-up flow, prioritizing real orders and cash flow.
+
+Rules: no public fixed prices or daily stock claims; product packaging/specifications must be real and verified; prepare content/calendar only as drafts; no publishing, customer replies, supplier outreach, order placement, purchasing, payment, paid ads or spending without explicit approval. Prefer free/low-cost official channels and confirm supplier availability and delivery time before making a commitment.
 
 ## Execution sequence
 
@@ -129,8 +138,12 @@ Status: PAUSED. No posts, outreach, orders, automation activation, paid tools, o
 3. Validate encrypted backups and restore.
 4. Document monitoring, incident response, and operational ownership.
 
-### Phase E — Oil Shop reactivation
-Only after explicit reactivation: validate supplier/product data, inquiry-to-order workflow, delivery rules, and low-cost official-channel automation. No public prices or unverified product claims.
+### Phase E — Oil Shop revenue workflow
+1. Inventory existing verified product, packaging, price-reference and delivery data.
+2. Define lead capture and quote-request records without publishing prices or unverified stock.
+3. Prepare the inquiry → supplier confirmation → order → delivery → follow-up workflow.
+4. Prepare a reviewed content calendar and product drafts; do not publish or message without approval.
+5. Measure qualified inquiries, quote conversion, fulfilled orders, gross margin and repeat customers.
 
 ## Completion gates
 
@@ -143,6 +156,12 @@ The ecosystem is not “complete” merely because code exists or CI is green. C
 - Phoenix workflows connected to real, authorized tools.
 - Infrastructure inventory, monitoring, backup, and restore evidence.
 - Clear operating documentation, owners, rollback paths, and no unapproved production changes.
+
+## Cleanup performed (2026-12-31)
+
+- VPS workspace `/opt/arash-ai` was organized with a root README, ecosystem operating model, and dated inventory report.
+- Removed only disposable `backups/__pycache__` and a 5-byte `test-write.txt` marker.
+- Kept encrypted and unencrypted backup archives, workflow exports, configs, active services and database untouched because their value/recovery state has not yet been verified.
 
 ## Current blockers / unknowns
 
