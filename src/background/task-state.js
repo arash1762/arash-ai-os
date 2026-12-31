@@ -113,3 +113,25 @@ export function calculateRetryAt({
 export function isTerminalTaskState(state) {
   return TERMINAL.has(state);
 }
+
+
+/**
+ * Classify a persisted task after a worker restart. Requeue only a lease
+ * that provably never entered running; running work is ambiguous and must
+ * become indeterminate. A verifying task with a durable output digest can
+ * be safely finalized without repeating its effect.
+ */
+export function decideRuntimeRecovery(task, now = Date.now()) {
+  if (!task || typeof task !== "object") throw new Error("INVALID_RECOVERY_TASK");
+  if (task.state === "verifying" && typeof task.outputDigest === "string" && task.outputDigest.length > 0) {
+    return { action: "complete", reason: "DURABLE_OUTPUT_VERIFIED" };
+  }
+  if (!["leased", "running"].includes(task.state)) return { action: "none", reason: "NO_RECOVERABLE_STATE" };
+  if (!Number.isFinite(task.leaseExpiresAt) || task.leaseExpiresAt > now) {
+    return { action: "none", reason: "LEASE_NOT_EXPIRED" };
+  }
+  if (task.state === "leased" && task.sideEffectStartedAt == null) {
+    return { action: "requeue", reason: "SIDE_EFFECT_PROVEN_NOT_STARTED" };
+  }
+  return { action: "indeterminate", reason: "SIDE_EFFECT_MAY_HAVE_STARTED" };
+}
