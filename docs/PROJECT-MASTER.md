@@ -17,7 +17,7 @@ Build one coherent, owner-controlled ARASH AI ecosystem. NOVA, Phoenix 72, the A
 - Personal memory is isolated from NOVA workshop/customer data. Do not copy identifiable customer data into personal memory.
 - Free/low-cost first. No new paid service, credit, server, or infrastructure without approval.
 - Arash retains ownership and final approval. Public content is never published without final approval.
-- Arash Oil Shop is active in the execution roadmap again. Drafting and internal preparation are allowed; public publishing, customer/supplier messaging, orders, payments, paid ads and spending require explicit approval. Nemotron evaluation remains out of scope.
+- Arash Oil Shop is PAUSED. Do not perform research, drafting, content work, automation, supplier/customer outreach, ordering, purchasing, advertising, or spending for it unless Arash explicitly resumes it. Nemotron evaluation remains out of scope.
 
 ## Portfolio and current evidence
 
@@ -103,11 +103,11 @@ Audit required:
 
 ### 5. ARASH Oil Shop
 
-Status: ACTIVE IN ROADMAP (reactivated by Arash on 2026-12-31).
+Status: PAUSED — no execution until Arash explicitly resumes the work.
 
-Goal: create a reliable inquiry → lead → verified supply → order → delivery → follow-up flow, prioritizing real orders and cash flow.
+The future goal remains a reliable inquiry → lead → verified supply → order → delivery → follow-up flow, prioritizing real orders and cash flow.
 
-Rules: no public fixed prices or daily stock claims; product packaging/specifications must be real and verified; prepare content/calendar only as drafts; no publishing, customer replies, supplier outreach, order placement, purchasing, payment, paid ads or spending without explicit approval. Prefer free/low-cost official channels and confirm supplier availability and delivery time before making a commitment.
+While paused: do not research suppliers, prepare content or calendars, automate workflows, contact customers/suppliers, place orders, purchase, advertise, or spend. Existing notes may be preserved, but no new Oil Shop work should be performed.
 
 ## Execution sequence
 
@@ -138,12 +138,8 @@ Rules: no public fixed prices or daily stock claims; product packaging/specifica
 3. Validate encrypted backups and restore.
 4. Document monitoring, incident response, and operational ownership.
 
-### Phase E — Oil Shop revenue workflow
-1. Inventory existing verified product, packaging, price-reference and delivery data.
-2. Define lead capture and quote-request records without publishing prices or unverified stock.
-3. Prepare the inquiry → supplier confirmation → order → delivery → follow-up workflow.
-4. Prepare a reviewed content calendar and product drafts; do not publish or message without approval.
-5. Measure qualified inquiries, quote conversion, fulfilled orders, gross margin and repeat customers.
+### Phase E — Oil Shop (PAUSED)
+No work is scheduled in this phase until Arash explicitly resumes the Oil Shop.
 
 ## Completion gates
 
@@ -166,7 +162,7 @@ The ecosystem is not “complete” merely because code exists or CI is green. C
 ## Current blockers / unknowns
 
 - Full Cloudflare resource inventory and full Worker + D1 restore rehearsal are not yet evidenced here.
-- VPS and n8n health need a fresh read-only verification.
+- VPS and n8n were rechecked read-only on 2026-12-31: host online, n8n container active, resource snapshot captured, and all three health endpoints returned HTTP 200. This is a point-in-time check, not continuous monitoring.
 - Phoenix approval queue is not an execution gateway.
 - Phoenix currently has a single hard-coded model, not hybrid routing.
 - The central ARASH AI OS repository is still a starter, not a finished orchestrator.
