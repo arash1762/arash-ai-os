@@ -123,7 +123,7 @@ The current `arash1762/nova-platform` branch `ops/pilot-staging` is one commit a
 - 101 package entries;
 - every package entry has an integrity value and an HTTPS `registry.npmjs.org` resolved URL.
 
-This satisfies the deployment script's static lockfile checks. It does **not** prove that `npm ci`, Wrangler dry-run, token authorization, or deployment succeeds. Those steps were not executed. The separate `Arash AI` account remains empty; do not treat the existence of the lockfile as a completed staging deployment.
+This satisfies the deployment script's static lockfile checks. A separate branch `ops/staging-tooling-only-2026-12-31` isolates only the six staging-tooling files from the broader release branch. Draft PR [#53](https://github.com/arash1762/nova-platform/pull/53) targets `integration/pilot-candidate`; GitHub Actions run [52975826684](https://github.com/arash1762/nova-platform/actions/runs/52975826684) passed: `npm ci --ignore-scripts` succeeded and the staging safety suite passed 129/129 (0 failed, 0 skipped). The first run exposed an invalid Node 22 directory-form test command; the workflow and README were corrected before the green run. This does **not** prove Wrangler dry-run, token authorization, or deployment succeeds. Those steps were not executed. The separate `Arash AI` account remains empty; do not treat green tooling CI as a completed staging deployment.
 
 ## Explicit non-actions
 
