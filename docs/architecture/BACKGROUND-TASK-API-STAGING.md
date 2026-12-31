@@ -2,7 +2,7 @@
 
 ## Deployment gate
 
-This API is implemented on `feat/owner-approved-task-api-staging` and is intended to stack on PR #9. It is not deployed yet. The Worker returns `503 OWNER_AUTH_NOT_CONFIGURED` until a high-entropy `BACKGROUND_OWNER_TOKEN` secret (at least 32 characters) is configured on the staging Worker. Do not put the token in source code, D1, logs, PR descriptions, or chat messages.
+This API is implemented on `feat/owner-approved-task-api-staging` and is intended to stack on PR #9. It is not deployed yet. The Worker returns `503 OWNER_AUTH_NOT_CONFIGURED` until a high-entropy `BACKGROUND_OWNER_TOKEN` secret (at least 32 characters) is configured on the staging Worker. The Worker's public `workers.dev` hostname is disabled and no inbound service binding is configured, so these routes are not reachable yet. Before activation, connect an authenticated control-plane Worker through a private service binding or an Access-protected custom route; do not enable an unauthenticated public hostname. Do not put the token in source code, D1, logs, PR descriptions, or chat messages.
 
 ## Authentication
 
@@ -49,5 +49,5 @@ Use the exact `task_expires_at` returned by the approval endpoint. The D1 batch 
 - Only `system.heartbeat` is exposed; no arbitrary payload, code, model prompt, external messaging, publishing, spending, or NOVA/Phoenix business-data mutation.
 - No Tier 2/3 capability is enabled. The approval table's action constraint deliberately permits only `system.heartbeat`.
 - Approval records and approval events are append-only except for the one-time consumed fields. Task and approval audit ledgers are protected from update/delete.
-- The API is not active until the staging secret is provisioned. Do not deploy the migration or Worker before review and secret setup.
+- The API is not active until both the private ingress path and staging secret are provisioned. Do not deploy the migration or Worker before review and ingress/auth setup.
 - Production remains out of scope.
