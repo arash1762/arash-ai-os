@@ -30,3 +30,5 @@ The next integration step is to review and test an atomic D1 claim/lease adapter
 - The separate `arash-ai-memory` database also contains workshop/customer-related tables and is not suitable for a new job queue.
 - The newer `Arash AI` Cloudflare account currently exposes `nova-pilot-staging-db` and NOVA staging Workers; that database belongs to the NOVA staging environment and must not be repurposed for agent operational state.
 - Therefore, the next safe runtime slice needs a dedicated, isolated staging D1 database for ARASH AI operational jobs, plus a separate binding and Cron schedule on an approved staging Worker. No database or Worker setting was changed during this audit.
+
+- The Cloudflare Workers Builds preview for this PR failed before deployment with `Preview ai binding is defined more than once`. The build used `npx wrangler preview`; deployment state was `Not deployed`. This is a Preview/build-configuration blocker, not a successful runtime test, and no Worker version was deployed.
