@@ -4,9 +4,9 @@ import { collectServiceHealth, healthPulseTaskFor } from "../../src/background/s
 
 test("health pulse identity is deterministic within a 15-minute bucket", () => {
   const first = healthPulseTaskFor(1_800_000);
-  const second = healthPulseTaskFor(2_099_999);
+  const second = healthPulseTaskFor(2_699_999);
   assert.deepEqual(first, second);
-  assert.notEqual(first.taskId, healthPulseTaskFor(2_100_000).taskId);
+  assert.notEqual(first.taskId, healthPulseTaskFor(2_700_000).taskId);
 });
 
 test("health pulse rejects invalid time", () => {
