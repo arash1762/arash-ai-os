@@ -85,8 +85,8 @@ Required work:
 ### 4. Infrastructure and operations
 
 Fresh read-only VPS evidence (2026-12-31):
-- Ubuntu 22.04 family, 1 vCPU, 1.9 GiB RAM, 39 GiB disk; approximately 29 GiB free and 1.1 GiB RAM available at inspection.
-- Docker active; n8n 3.5.6 container `arash-n8n` running with `unless-stopped`, localhost-only port 127.0.0.1:5678 and persistent volume `n8n_n8n_data`.
+- Ubuntu 22.04 family, 1 vCPU, 1.9 GiB RAM, 39 GiB disk; at the latest read-only snapshot, 1.1 GiB RAM was available, 29 GiB disk was free, and host load average was 0.00/0.00/0.00.
+- Docker active; n8n 3.5.6 container `arash-n8n` running with `unless-stopped`, localhost-only port 127.0.0.1:5678 and persistent volume `n8n_n8n_data`. At the latest snapshot it used about 427 MiB of its 850 MiB container limit (50.2%) and 0.24% CPU.
 - n8n `/healthz`, `/healthz/readiness`, and `/healthz/liveness` returned HTTP 200.
 - Active workflow `ARASH AI — Phoenix Command Router` currently checks NOVA `/health` and formats a status response; it is not yet a full permission-enforced command execution gateway.
 - Three workflow rows exist in the n8n SQLite database; one is active and two are inactive. Credential table count is zero. No recent execution rows were found in the inspected execution table.
