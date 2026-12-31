@@ -35,7 +35,7 @@
 
 ## Remaining work before broader autonomy
 
-1. Verified end-to-end on 2026-12-31: the manual Tier 0 acceptance task completed; NOVA returned HTTP 200 with database readiness true, and Phoenix staging returned HTTP 200.
+1. Verified end-to-end on 2026-12-31 with an automatic 15-minute pulse: NOVA returned HTTP 200 with database readiness true, Phoenix staging returned HTTP 200, the task completed in one attempt with one immutable effect, and the audit sequence was chronologically correct.
 2. Add lease-expiry, overlapping-tick, interrupted-execution, and kill-switch runtime tests.
 3. Add a tightly authenticated task-submission interface with replay-safe idempotency before enabling operator-created tasks.
 4. Implement single-use, expiring, payload-bound approvals and atomic approval consumption before any Tier 2/3 or write-capable operation.
