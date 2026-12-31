@@ -45,3 +45,27 @@ BEFORE DELETE ON background_task_approvals
 BEGIN
   SELECT RAISE(ABORT, 'BACKGROUND_APPROVAL_APPEND_ONLY');
 END;
+
+CREATE TABLE IF NOT EXISTS background_task_approval_events (
+  event_id TEXT PRIMARY KEY,
+  approval_id TEXT NOT NULL REFERENCES background_task_approvals(approval_id) ON DELETE RESTRICT,
+  event_type TEXT NOT NULL CHECK (event_type IN ('created','consumed')),
+  actor_id TEXT NOT NULL,
+  task_id TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_background_task_approval_events_approval
+  ON background_task_approval_events(approval_id, created_at);
+
+CREATE TRIGGER IF NOT EXISTS background_task_approval_events_no_update
+BEFORE UPDATE ON background_task_approval_events
+BEGIN
+  SELECT RAISE(ABORT, 'BACKGROUND_APPROVAL_AUDIT_APPEND_ONLY');
+END;
+
+CREATE TRIGGER IF NOT EXISTS background_task_approval_events_no_delete
+BEFORE DELETE ON background_task_approval_events
+BEGIN
+  SELECT RAISE(ABORT, 'BACKGROUND_APPROVAL_AUDIT_APPEND_ONLY');
+END;
