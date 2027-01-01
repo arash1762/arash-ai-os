@@ -456,6 +456,8 @@ export default {
     if (taskMatch && request.method === "GET") return getOwnerTask(request, env, taskMatch[1]);
     if (url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
     if (request.method === "GET" && url.pathname === "/health") {
+      const principal = await requireOwner(request, env);
+      if (principal.response) return principal.response;
       const [latest, latestHealthRow] = await Promise.all([
         env.DB.prepare(`
           SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id
