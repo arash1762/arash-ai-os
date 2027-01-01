@@ -66,3 +66,10 @@ test("owner task detail route is matched and fails closed before database access
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "OWNER_AUTH_NOT_CONFIGURED" });
 });
+
+
+test("public health route fails closed without owner authentication", async () => {
+  const response = await worker.fetch(new Request("https://worker.test/health"), {});
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "OWNER_AUTH_NOT_CONFIGURED" });
+});
