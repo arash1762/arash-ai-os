@@ -83,6 +83,55 @@ export default {
           });
         }
 
+        if (url.pathname === "/api/background/tasks" && (request.method === "GET" || request.method === "POST")) {
+          if (!env.BACKGROUND_TASK_API_URL || !env.BACKGROUND_OWNER_TOKEN) {
+            return json({ error: "Background task API is not configured" }, 503);
+          }
+          let backgroundUrl;
+          try {
+            backgroundUrl = new URL(env.BACKGROUND_TASK_API_URL);
+            if (backgroundUrl.protocol !== "https:") throw new Error("HTTPS_REQUIRED");
+          } catch {
+            return json({ error: "Background task API URL is invalid" }, 503);
+          }
+          const headers = {
+            "authorization": `Bearer ${env.BACKGROUND_OWNER_TOKEN}`,
+            "content-type": "application/json"
+          };
+          const base = backgroundUrl.toString().replace(/\\/$/, "");
+          if (request.method === "GET") {
+            const response = await fetch(base + "/api/tasks", {
+              method: "GET", headers, signal: AbortSignal.timeout(5000)
+            });
+            const result = await response.json().catch(() => ({ error: "INVALID_BACKGROUND_RESPONSE" }));
+            return json({ ok: response.ok, ...result }, response.ok ? 200 : 502);
+          }
+          const body = await request.json().catch(() => ({}));
+          const idempotencyKey = cleanText(body.idempotency_key, 128);
+          if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/.test(idempotencyKey)) {
+            return json({ error: "Invalid idempotency_key" }, 400);
+          }
+          const approvalResponse = await fetch(base + "/api/approvals", {
+            method: "POST", headers,
+            body: JSON.stringify({ idempotency_key: idempotencyKey }),
+            signal: AbortSignal.timeout(5000)
+          });
+          const approval = await approvalResponse.json().catch(() => ({ error: "INVALID_BACKGROUND_RESPONSE" }));
+          if (!approvalResponse.ok) return json({ error: "Background approval request failed", upstream_status: approvalResponse.status, details: approval.error || null }, 502);
+          const taskResponse = await fetch(base + "/api/tasks", {
+            method: "POST", headers,
+            body: JSON.stringify({
+              idempotency_key: idempotencyKey,
+              task_expires_at: approval.task_expires_at,
+              approval_id: approval.approval_id
+            }),
+            signal: AbortSignal.timeout(5000)
+          });
+          const task = await taskResponse.json().catch(() => ({ error: "INVALID_BACKGROUND_RESPONSE" }));
+          if (!taskResponse.ok) return json({ error: "Background task enqueue failed", upstream_status: taskResponse.status, details: task.error || null }, 502);
+          return json({ ok: true, approval_id: approval.approval_id, task }, 202);
+        }
+
         if (url.pathname === "/api/automation/status" && request.method === "GET") {
           const ownerId = requireOwnerId(env);
           const [heartbeat, counts, recent] = await Promise.all([
