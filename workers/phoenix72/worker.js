@@ -98,7 +98,7 @@ export default {
             "authorization": `Bearer ${env.BACKGROUND_OWNER_TOKEN}`,
             "content-type": "application/json"
           };
-          const base = backgroundUrl.toString().replace(/\\/$/, "");
+          const base = backgroundUrl.toString().replace(/\/+$/, "");
           if (request.method === "GET") {
             const response = await fetch(base + "/api/tasks", {
               method: "GET", headers, signal: AbortSignal.timeout(5000)
