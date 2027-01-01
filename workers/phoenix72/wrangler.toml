@@ -1,0 +1,29 @@
+name = "arash-ai-os-staging"
+main = "worker.js"
+compatibility_date = "2026-11-22"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "phoenix72-staging"
+database_id = "f8cbff1a-aba9-46a6-b24e-f050fd9eb1bc"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+head_sampling_rate = 0.2
+
+[observability.logs]
+enabled = true
+invocation_logs = true
+persist = true
+head_sampling_rate = 0.2
+
+[observability.traces]
+enabled = true
+persist = true
+head_sampling_rate = 0.1
