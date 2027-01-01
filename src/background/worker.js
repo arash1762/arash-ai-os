@@ -1,5 +1,6 @@
 import { collectServiceHealth, createServiceBindingFetch, healthPulseTaskFor } from "./service-health.js";
 import { decideRuntimeRecovery } from "./task-state.js";
+import { authenticateOwner, digestTaskSpec, makeTaskSpec, validateTaskExpiry } from "./task-api.js";
 
 const WORKER_NAME = "arash-ai-background-staging";
 const ALLOWED_CAPABILITY = "system.heartbeat";
@@ -258,10 +259,205 @@ async function runHeartbeatTask(db, task, tickId, now, novaService) {
   }
 }
 
+
+
+async function readJsonBody(request) {
+  const declaredLength = Number(request.headers.get("content-length") || 0);
+  if (declaredLength > 4096) return { ok: false, error: "BODY_TOO_LARGE" };
+  if (!request.body) return { ok: false, error: "INVALID_BODY" };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > 4096) {
+        await reader.cancel();
+        return { ok: false, error: "BODY_TOO_LARGE" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    const value = JSON.parse(new TextDecoder().decode(bytes));
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { ok: false, error: "INVALID_BODY" };
+    return { ok: true, value };
+  } catch { return { ok: false, error: "INVALID_JSON" }; }
+}
+
+async function requireOwner(request, env) {
+  const auth = await authenticateOwner(request, env.BACKGROUND_OWNER_TOKEN);
+  if (!auth.ok) return { response: json({ error: auth.reason }, auth.status) };
+  return { ownerId: auth.ownerId };
+}
+
+async function createTaskApproval(request, env) {
+  const principal = await requireOwner(request, env);
+  if (principal.response) return principal.response;
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  const now = Date.now();
+  let spec;
+  try { spec = makeTaskSpec(principal.ownerId, parsed.value.idempotency_key, now + 15 * 60 * 1000); }
+  catch (error) { return json({ error: error.message }, 400); }
+  const payloadDigest = await digestTaskSpec(spec);
+  const approvalId = crypto.randomUUID();
+  const approvalExpiresAt = now + 5 * 60 * 1000;
+  await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO background_task_approvals
+        (approval_id, owner_id, tenant_scope, action_type, payload_digest, status, created_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, 'approved', ?, ?)
+    `).bind(approvalId, principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, payloadDigest, now, approvalExpiresAt),
+    env.DB.prepare(`
+      INSERT INTO background_task_approval_events
+        (event_id, approval_id, event_type, actor_id, task_id, created_at)
+      VALUES (?, ?, 'created', ?, NULL, ?)
+    `).bind(crypto.randomUUID(), approvalId, principal.ownerId, now)
+  ]);
+  return json({
+    approval_id: approvalId,
+    action_type: ALLOWED_CAPABILITY,
+    payload_digest: payloadDigest,
+    task_expires_at: spec.task_expires_at,
+    approval_expires_at: approvalExpiresAt,
+    single_use: true
+  }, 201);
+}
+
+async function createApprovedTask(request, env) {
+  const principal = await requireOwner(request, env);
+  if (principal.response) return principal.response;
+  const parsed = await readJsonBody(request);
+  if (!parsed.ok) return json({ error: parsed.error }, 400);
+  const { idempotency_key: key, task_expires_at: taskExpiresAt, approval_id: approvalId } = parsed.value;
+  const now = Date.now();
+  if (typeof approvalId !== "string" || !/^[0-9a-f-]{36}$/i.test(approvalId)) return json({ error: "INVALID_APPROVAL_ID" }, 400);
+  if (!validateTaskExpiry(taskExpiresAt, now)) return json({ error: "INVALID_TASK_EXPIRY" }, 400);
+  let spec;
+  try { spec = makeTaskSpec(principal.ownerId, key, taskExpiresAt); }
+  catch (error) { return json({ error: error.message }, 400); }
+  const payloadDigest = await digestTaskSpec(spec);
+  const existing = await env.DB.prepare(`
+    SELECT task_id, state, input_digest
+      FROM background_tasks
+     WHERE owner_id = ? AND tenant_scope = ? AND capability_id = ? AND idempotency_key = ?
+  `).bind(principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, key).first();
+  if (existing) {
+    if (existing.input_digest !== payloadDigest) return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+    return json({ task_id: existing.task_id, state: existing.state, idempotent_replay: true }, 200);
+  }
+
+  const taskId = crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare(`
+      UPDATE background_task_approvals
+         SET consumed_at = ?, consumed_by_task_id = ?
+       WHERE approval_id = ? AND owner_id = ? AND tenant_scope = ?
+         AND action_type = ? AND payload_digest = ? AND status = 'approved'
+         AND consumed_at IS NULL AND expires_at > ?
+         AND NOT EXISTS (
+           SELECT 1 FROM background_tasks
+            WHERE owner_id = ? AND tenant_scope = ? AND capability_id = ? AND idempotency_key = ?
+         )
+       RETURNING approval_id
+    `).bind(now, taskId, approvalId, principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, payloadDigest, now,
+      principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, key),
+    env.DB.prepare(`
+      INSERT INTO background_tasks (
+        task_id, owner_id, tenant_scope, task_label, capability_id,
+        capability_allowlist_json, autonomy_tier, state, idempotency_key,
+        input_digest, attempt_count, max_attempts, next_run_at, expires_at,
+        created_at, updated_at
+      )
+      SELECT ?, ?, ?, ?, ?, ?, 0, 'queued', ?, ?, 0, 1, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM background_task_approvals
+          WHERE approval_id = ? AND consumed_by_task_id = ? AND consumed_at = ?
+       )
+      ON CONFLICT(owner_id, tenant_scope, capability_id, idempotency_key) DO NOTHING
+    `).bind(
+      taskId, principal.ownerId, ALLOWED_SCOPE, "ARASH AI manual read-only health check",
+      ALLOWED_CAPABILITY, JSON.stringify([ALLOWED_CAPABILITY]), key, payloadDigest,
+      now, taskExpiresAt, now, now, approvalId, taskId, now
+    ),
+    env.DB.prepare(`
+      INSERT INTO background_task_audit
+        (event_id, task_id, event_type, actor_id, from_state, to_state, metadata_json, created_at)
+      SELECT ?, ?, 'task_queued', ?, NULL, 'queued', ?, ?
+       WHERE EXISTS (SELECT 1 FROM background_tasks WHERE task_id = ?)
+    `).bind(
+      crypto.randomUUID(), taskId, principal.ownerId,
+      JSON.stringify({ capability: ALLOWED_CAPABILITY, approval_id: approvalId, payload_digest: payloadDigest }),
+      now, taskId
+    ),
+    env.DB.prepare(`
+      INSERT INTO background_task_approval_events
+        (event_id, approval_id, event_type, actor_id, task_id, created_at)
+      SELECT ?, ?, 'consumed', ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM background_task_approvals
+          WHERE approval_id = ? AND consumed_by_task_id = ? AND consumed_at = ?
+       )
+    `).bind(crypto.randomUUID(), approvalId, principal.ownerId, taskId, now, approvalId, taskId, now)
+  ]);
+
+  const created = await env.DB.prepare(`
+    SELECT task_id, state, input_digest
+      FROM background_tasks
+     WHERE owner_id = ? AND tenant_scope = ? AND capability_id = ? AND idempotency_key = ?
+  `).bind(principal.ownerId, ALLOWED_SCOPE, ALLOWED_CAPABILITY, key).first();
+  if (created) {
+    if (created.input_digest !== payloadDigest) return json({ error: "IDEMPOTENCY_CONFLICT" }, 409);
+    return json({ task_id: created.task_id, state: created.state, idempotent_replay: created.task_id !== taskId }, 202);
+  }
+  return json({ error: "APPROVAL_INVALID_EXPIRED_CONSUMED_OR_PAYLOAD_MISMATCH" }, 403);
+}
+
+async function listOwnerTasks(request, env) {
+  const principal = await requireOwner(request, env);
+  if (principal.response) return principal.response;
+  const rows = await env.DB.prepare(`
+    SELECT task_id, task_label, capability_id, state, attempt_count, max_attempts,
+           expires_at, last_error_code, created_at, updated_at
+      FROM background_tasks
+     WHERE owner_id = ? AND tenant_scope = ?
+     ORDER BY created_at DESC LIMIT 20
+  `).bind(principal.ownerId, ALLOWED_SCOPE).all();
+  return json({ tasks: rows.results || [] });
+}
+
+async function getOwnerTask(request, env, taskId) {
+  const principal = await requireOwner(request, env);
+  if (principal.response) return principal.response;
+  const task = await env.DB.prepare(`
+    SELECT task_id, task_label, capability_id, state, attempt_count, max_attempts,
+           expires_at, last_error_code, created_at, updated_at
+      FROM background_tasks
+     WHERE task_id = ? AND owner_id = ? AND tenant_scope = ?
+  `).bind(taskId, principal.ownerId, ALLOWED_SCOPE).first();
+  return task ? json({ task }) : json({ error: "NOT_FOUND" }, 404);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/api/approvals" && request.method === "POST") return createTaskApproval(request, env);
+    if (url.pathname === "/api/tasks" && request.method === "POST") return createApprovedTask(request, env);
+    if (url.pathname === "/api/tasks" && request.method === "GET") return listOwnerTasks(request, env);
+    const taskMatch = /^\/api\/tasks\/([0-9a-f-]{36})$/i.exec(url.pathname);
+    if (taskMatch && request.method === "GET") return getOwnerTask(request, env, taskMatch[1]);
+    if (url.pathname.startsWith("/api/")) return json({ error: "not_found" }, 404);
     if (request.method === "GET" && url.pathname === "/health") {
+      const principal = await requireOwner(request, env);
+      if (principal.response) return principal.response;
       const [latest, latestHealthRow] = await Promise.all([
         env.DB.prepare(`
           SELECT worker_name, cron_expression, scheduled_at, finished_at, status, claimed_task_id

@@ -41,6 +41,7 @@ jobs:
           db.execute("PRAGMA foreign_keys = ON")
           db.executescript(Path("migrations/0001_background_tasks.sql").read_text())
           db.executescript(Path("migrations/0002_background_runtime_ticks.sql").read_text())
+          db.executescript(Path("migrations/0003_task_api_approvals.sql").read_text())
 
           tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
           assert {"background_tasks", "background_task_audit", "background_runtime_ticks", "background_task_effects"} <= tables
@@ -91,5 +92,44 @@ jobs:
             except sqlite3.IntegrityError:
               pass
 
-          print("Migrations, task scope, tick deduplication, effect idempotency, append-only ledgers: OK")
+          digest = "sha256:" + ("a" * 64)
+          db.execute("""
+            INSERT INTO background_task_approvals
+              (approval_id,owner_id,tenant_scope,action_type,payload_digest,status,created_at,expires_at)
+            VALUES ('approval-1','arash-owner','project:arash-ai','system.heartbeat',?,'approved',100,400)
+          """, (digest,))
+          db.execute("""
+            INSERT INTO background_task_approval_events
+              (event_id,approval_id,event_type,actor_id,created_at)
+            VALUES ('approval-event-1','approval-1','created','arash-owner',100)
+          """)
+          first_use = db.execute("""
+            UPDATE background_task_approvals
+               SET consumed_at=200, consumed_by_task_id='task-approval-1'
+             WHERE approval_id='approval-1' AND owner_id='arash-owner'
+               AND tenant_scope='project:arash-ai' AND action_type='system.heartbeat'
+               AND payload_digest=? AND status='approved' AND consumed_at IS NULL AND expires_at>200
+          """, (digest,))
+          assert first_use.rowcount == 1
+          second_use = db.execute("""
+            UPDATE background_task_approvals
+               SET consumed_at=201, consumed_by_task_id='task-approval-2'
+             WHERE approval_id='approval-1' AND owner_id='arash-owner'
+               AND tenant_scope='project:arash-ai' AND action_type='system.heartbeat'
+               AND payload_digest=? AND status='approved' AND consumed_at IS NULL AND expires_at>201
+          """, (digest,))
+          assert second_use.rowcount == 0
+          for statement in (
+            "UPDATE background_task_approvals SET payload_digest='sha256:changed' WHERE approval_id='approval-1'",
+            "DELETE FROM background_task_approvals WHERE approval_id='approval-1'",
+            "UPDATE background_task_approval_events SET event_type='tampered' WHERE event_id='approval-event-1'",
+            "DELETE FROM background_task_approval_events WHERE event_id='approval-event-1'"
+          ):
+            try:
+              db.execute(statement)
+              raise AssertionError("approval immutability or append-only guard unexpectedly failed")
+            except sqlite3.IntegrityError:
+              pass
+
+          print("Migrations, task scope, tick/effect idempotency, append-only audit, single-use approvals: OK")
           PY
